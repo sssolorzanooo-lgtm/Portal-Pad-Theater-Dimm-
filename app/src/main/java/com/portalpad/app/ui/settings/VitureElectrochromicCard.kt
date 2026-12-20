@@ -85,7 +85,7 @@ internal fun VitureElectrochromicSectionCard(
     val state by controller.state.collectAsState()
 
     CollapsibleCard(
-        title = "VITURE Electrochromic",
+        title = "Electrochromic Tint",
         defaultExpanded = defaultExpanded,
         modifier = Modifier.testTag("viture_electrochromic_card"),
         headerTestTag = "viture_electrochromic_card_header",
@@ -358,7 +358,7 @@ internal fun VitureElectrochromicCardBody(
         )
     }
 
-    // ── Experimental Look-Away (Left / Right Turn) ─────────────────────────
+    // ── Look-Away (Left / Right Turn) ──────────────────────────────────────
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -366,7 +366,7 @@ internal fun VitureElectrochromicCardBody(
             .background(PhoneSurfaceElevated.copy(alpha = 0.55f))
             .border(
                 width = 1.dp,
-                color = if (cleanCfg.lookAwayEnabled) PhoneWarning.copy(alpha = 0.55f) else PhonePrimaryDim.copy(alpha = 0.35f),
+                color = if (cleanCfg.lookAwayEnabled) PhonePrimary.copy(alpha = 0.55f) else PhonePrimaryDim.copy(alpha = 0.35f),
                 shape = RoundedCornerShape(14.dp),
             )
             .padding(14.dp),
@@ -384,35 +384,16 @@ internal fun VitureElectrochromicCardBody(
             Icon(
                 imageVector = Icons.Default.SwapHoriz,
                 contentDescription = null,
-                tint = if (cleanCfg.lookAwayEnabled) PhoneWarning else PhoneOnSurfaceDim,
+                tint = if (cleanCfg.lookAwayEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
                 modifier = Modifier.size(20.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "Look-Away Auto-Clear",
-                        color = PhoneOnSurface,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(PhoneWarning.copy(alpha = 0.18f))
-                            .border(1.dp, PhoneWarning.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "EXPERIMENTAL",
-                            color = PhoneWarning,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
+                Text(
+                    text = "Look-Away Auto-Clear",
+                    color = PhoneOnSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Text(
                     text = "Turns tint off when you turn left or right to talk or react to a noise, then restores when looking straight again.",
                     color = PhoneOnSurfaceMuted,
@@ -424,7 +405,7 @@ internal fun VitureElectrochromicCardBody(
                 onCheckedChange = onLookAwayToggle,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = PhoneOnSurface,
-                    checkedTrackColor = PhoneWarning,
+                    checkedTrackColor = PhonePrimary,
                     uncheckedThumbColor = PhoneOnSurfaceMuted,
                     uncheckedTrackColor = PhoneSurfaceVariant,
                 ),

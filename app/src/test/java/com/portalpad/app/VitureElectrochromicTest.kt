@@ -16,7 +16,7 @@ import kotlin.math.sin
 class VitureElectrochromicTest {
 
     @Test
-    fun defaults_matchUpdatedLookDownAndExperimentalLookAwayPreferences() {
+    fun defaults_matchUpdatedLookDownAndLookAwayPreferences() {
         val cfg = VitureElectrochromicConfig()
         assertEquals(-35f, cfg.lookDownAngleDeg, 0.01f)
         assertEquals(-14f, cfg.lookUpAngleDeg, 0.01f)
@@ -289,5 +289,123 @@ class VitureElectrochromicTest {
         assertTrue(VitureModels.isVitureDevice(0x35CA, 0x1101)) // Luma Ultra
         assertTrue(VitureModels.isVitureDevice(0x35CA, 0x1201)) // Beast
         assertFalse(VitureModels.isVitureDevice(0x3318, 0x0424)) // XREAL
+    }
+
+    @Test
+    fun manualTintOnWhileTurnedAway_rearmsOnlyLookAway_lookDownStillWorksAndRestores() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(lookAwayEnabled = true)
+
+        // Anchor straight-ahead at (0, 0) with tint ON.
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 0L)
+
+        // Turn sideways past 35 deg -> cleared by LOOK_AWAY.
+        detector.onPoseSample(0f, 45f, 1.0f, cfg, nowMs = 100L)
+        val clearedAway = detector.onPoseSample(0f, 45f, 1.0f, cfg, nowMs = 650L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, clearedAway.phase)
+
+        // User turns tint back ON while still turned away (or stale yaw center shifted > 18 deg).
+        val manualOn = detector.onManualFilmChanged(1.0f)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, manualOn.phase)
+
+        // Yaw remains disarmed while off-center, so Look-Away does not immediately override user.
+        val stillSideways = detector.onPoseSample(0f, 45f, 1.0f, cfg, nowMs = 1500L)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, stillSideways.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, stillSideways.action)
+
+        // Look-Down MUST still work immediately even with yaw stuck at +45 deg!
+        detector.onPoseSample(-40f, 45f, 1.0f, cfg, nowMs = 1600L)
+        val clearedDown = detector.onPoseSample(-40f, 45f, 1.0f, cfg, nowMs = 2200L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, clearedDown.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_DOWN), clearedDown.action)
+
+        // Looking back UP must restore tint even while yaw is still off-center at +45 deg!
+        detector.onPoseSample(0f, 45f, 0f, cfg, nowMs = 2400L)
+        val restored = detector.onPoseSample(0f, 45f, 0f, cfg, nowMs = 2800L)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, restored.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(1.0f), restored.action)
+    }
+
+    @Test
+    fun failedClearOnLookAway_revertsCleanlySoLookDownStillWorks() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(lookAwayEnabled = true)
+
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 0L)
+        detector.onPoseSample(0f, 40f, 1.0f, cfg, nowMs = 100L)
+        val attempt = detector.onPoseSample(0f, 40f, 1.0f, cfg, nowMs = 650L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, attempt.phase)
+
+        // Simulate transient USB setFilmVoltage(0f) failure on reconnect.
+        val reverted = detector.revertFailedClear()
+        assertEquals(LookDownPhase.NORMAL_VIEWING, reverted.phase)
+        assertEquals(ClearTrigger.NONE, reverted.clearTrigger)
+        assertNull(reverted.savedVoltageBeforeClear)
+
+        // Looking straight back ahead and down works normally without toggling Look-Away.
+        detector.onPoseSample(-40f, 0f, 1.0f, cfg, nowMs = 800L)
+        val clearedDown = detector.onPoseSample(-40f, 0f, 1.0f, cfg, nowMs = 1400L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, clearedDown.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_DOWN), clearedDown.action)
+    }
+
+    @Test
+    fun failedRestore_keepsSavedTintForRetry() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig()
+
+        detector.onPoseSample(0f, 0f, 0.75f, cfg, nowMs = 0L)
+        detector.onPoseSample(-40f, 0f, 0.75f, cfg, nowMs = 100L)
+        detector.onPoseSample(-40f, 0f, 0.75f, cfg, nowMs = 700L)
+
+        detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 900L)
+        val restoreAttempt = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1300L)
+        assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(0.75f), restoreAttempt.action)
+
+        // Simulate transient USB failure restoring film -> must keep 0.75f and retry after dwell.
+        val rolledBack = detector.revertFailedRestore(0.75f)
+        assertEquals(LookDownPhase.PENDING_RESTORE, rolledBack.phase)
+        assertEquals(0.75f, rolledBack.savedVoltageBeforeClear ?: -1f, 0.001f)
+
+        detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1400L)
+        val retry = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1800L)
+        assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(0.75f), retry.action)
+    }
+
+    @Test
+    fun unreadableInitialFilmVoltage_doesNotTriggerPausedTintOff() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(lookAwayEnabled = true)
+
+        // Passing -1f indicates initial tint could not yet be read on reconnect.
+        val unknown = detector.onPoseSample(-40f, 0f, -1f, cfg, nowMs = 0L)
+        assertFalse(unknown.tintManuallyOff)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, unknown.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, unknown.action)
+
+        // Once a valid tinted reading arrives (1.0f), Look-Down clears normally.
+        detector.onPoseSample(-40f, 0f, 1.0f, cfg, nowMs = 200L)
+        val cleared = detector.onPoseSample(-40f, 0f, 1.0f, cfg, nowMs = 800L)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_DOWN), cleared.action)
+    }
+
+    @Test
+    fun disablingLookAwayClearsYawRearmLock() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(lookAwayEnabled = true)
+
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 0L)
+        detector.onPoseSample(0f, 45f, 1.0f, cfg, nowMs = 100L)
+        detector.onPoseSample(0f, 45f, 1.0f, cfg, nowMs = 650L)
+        detector.onManualFilmChanged(1.0f) // arms yaw re-arm lock
+
+        // Disabling and re-enabling Look-Away clears the yaw re-arm lock cleanly.
+        detector.onLookAwayDisabled()
+        detector.resetYawCenter()
+        detector.onPoseSample(0f, 45f, 1.0f, cfg, nowMs = 1000L) // new center = 45
+        detector.onPoseSample(0f, 85f, 1.0f, cfg, nowMs = 1100L)
+        val clearedAgain = detector.onPoseSample(0f, 85f, 1.0f, cfg, nowMs = 1650L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, clearedAgain.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY), clearedAgain.action)
     }
 }

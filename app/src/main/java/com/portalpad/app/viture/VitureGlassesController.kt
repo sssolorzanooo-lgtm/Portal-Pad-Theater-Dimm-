@@ -57,6 +57,7 @@ class VitureGlassesController(
     @Volatile private var lastObservedFilmSeq: Long = -1L
     @Volatile private var lastSentFilmVoltage: Float = 0f
     @Volatile private var lastSentFilmAtMs: Long = 0L
+    @Volatile private var filmVoltageReadable: Boolean = false
     @Volatile private var started: Boolean = false
 
     private var pollJob: Job? = null
@@ -226,6 +227,7 @@ class VitureGlassesController(
         }
 
         val updated = detector.onManualFilmChanged(snapped)
+        filmVoltageReadable = true
         lastSentFilmVoltage = snapped
         lastSentFilmAtMs = SystemClock.elapsedRealtime()
         _state.update {
@@ -307,6 +309,7 @@ class VitureGlassesController(
         pollJob = null
         detector.reset()
         lastObservedFilmSeq = -1L
+        filmVoltageReadable = false
         val oldConn = activeConnection
         activeDevice = null
         activeConnection = null
@@ -343,6 +346,7 @@ class VitureGlassesController(
             runCatching { activeConnection?.close() }
             activeConnection = null
             activeDevice = null
+            filmVoltageReadable = false
             detector.reset()
 
             val conn = runCatching { mgr.openDevice(device) }.getOrNull()
@@ -373,9 +377,9 @@ class VitureGlassesController(
 
             val devType = VitureSdkBridge.getDeviceType()
             val maxFilm = VitureSdkBridge.getMaxFilmLevel()
-            val initVoltage = if (maxFilm > 0) {
+            val initVoltage: Float? = if (maxFilm > 0) {
                 VitureSdkBridge.getCachedFilmVoltage().takeIf { it >= 0f }
-                    ?: VitureSdkBridge.readFilmVoltage().coerceAtLeast(0f)
+                    ?: VitureSdkBridge.readFilmVoltage().takeIf { it >= 0f }
             } else {
                 0f
             }
@@ -397,7 +401,14 @@ class VitureGlassesController(
                 return@launch
             }
 
-            detector.initializeFilmState(initVoltage)
+            if (initVoltage != null) {
+                filmVoltageReadable = true
+                detector.initializeFilmState(initVoltage)
+            } else {
+                // Initial tint could not be read yet on reconnect — do not assume 0% manual off.
+                filmVoltageReadable = false
+                Log.w(TAG, "Initial film voltage unavailable on connect for $marketName; waiting for valid reading.")
+            }
             val anyEnabled = currentConfig.autoClearEnabled || currentConfig.lookAwayEnabled
             var imuOpened = false
             if (anyEnabled) {
@@ -414,7 +425,7 @@ class VitureGlassesController(
                     productId = device.productId,
                     deviceType = devType,
                     maxFilmLevel = maxFilm,
-                    filmVoltage = initVoltage.coerceIn(0f, 1f),
+                    filmVoltage = initVoltage?.coerceIn(0f, 1f) ?: 0f,
                     lookDownPhase = when {
                         detector.isTintManuallyOff -> LookDownPhase.PAUSED_TINT_OFF
                         anyEnabled && imuOpened -> LookDownPhase.NORMAL_VIEWING
@@ -455,7 +466,7 @@ class VitureGlassesController(
             if (prev.lookAwayEnabled && !next.lookAwayEnabled) {
                 applyDetectorDisableResult(detector.onLookAwayDisabled(), closeImu = false)
             }
-            if (!prevAny && nextAny) {
+            if (nextAny && (!_state.value.imuActive || !prevAny)) {
                 syncImuRunningState()
             }
         }
@@ -521,16 +532,46 @@ class VitureGlassesController(
         pollJob?.cancel()
         pollJob = scope.launch(sdkDispatcher) {
             var lastPoseSeq = -1f
+            var lastFilmReadRetryMs = 0L
             while (isActive && activeDevice != null) {
+                val nowLoop = SystemClock.elapsedRealtime()
+
+                // 0) If initial film level was unreadable on reconnect, retry gently until known.
+                if (!filmVoltageReadable && _state.value.supportsElectrochromic &&
+                    (nowLoop - lastFilmReadRetryMs) >= FILM_READ_RETRY_MS
+                ) {
+                    lastFilmReadRetryMs = nowLoop
+                    val readBack = VitureSdkBridge.readFilmVoltage()
+                    if (readBack >= 0f) {
+                        filmVoltageReadable = true
+                        lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
+                        detector.initializeFilmState(readBack)
+                        _state.update {
+                            it.copy(
+                                filmVoltage = readBack.coerceIn(0f, 1f),
+                                tintManuallyOff = detector.isTintManuallyOff,
+                                lookDownPhase = if (detector.isTintManuallyOff) {
+                                    LookDownPhase.PAUSED_TINT_OFF
+                                } else if (it.imuActive && (currentConfig.autoClearEnabled || currentConfig.lookAwayEnabled)) {
+                                    LookDownPhase.NORMAL_VIEWING
+                                } else {
+                                    it.lookDownPhase
+                                },
+                            )
+                        }
+                    }
+                }
+
                 // 1) Sync hardware temple-button tint changes reported via GlassStateCallback.
                 val filmSeq = VitureSdkBridge.getFilmSequence()
                 if (filmSeq != lastObservedFilmSeq) {
                     lastObservedFilmSeq = filmSeq
                     val cached = VitureSdkBridge.getCachedFilmVoltage()
                     val now = SystemClock.elapsedRealtime()
-                    val echoOfOwnWrite = (now - lastSentFilmAtMs) < 350L &&
+                    val echoOfOwnWrite = (now - lastSentFilmAtMs) < OWN_WRITE_ECHO_WINDOW_MS &&
                         abs(cached - lastSentFilmVoltage) < 0.04f
                     if (cached >= 0f && !echoOfOwnWrite) {
+                        filmVoltageReadable = true
                         val manual = detector.onManualFilmChanged(cached)
                         _state.update {
                             it.copy(
@@ -557,10 +598,11 @@ class VitureGlassesController(
                             val rawElev = LookDownElectrochromicDetector.normalizeElevationDeg(snap, devType)
                             val rawYaw = LookDownElectrochromicDetector.normalizeYawDeg(snap, devType)
                             val now = SystemClock.elapsedRealtime()
-                            val res = detector.onPoseSample(
+                            val currentVoltageArg = if (filmVoltageReadable) _state.value.filmVoltage else -1f
+                            var res = detector.onPoseSample(
                                 rawElevationDeg = rawElev,
                                 rawYawDeg = rawYaw,
-                                currentFilmVoltage = _state.value.filmVoltage,
+                                currentFilmVoltage = currentVoltageArg,
                                 config = currentConfig,
                                 nowMs = now,
                             )
@@ -569,16 +611,24 @@ class VitureGlassesController(
                                 is LookDownElectrochromicDetector.Action.ClearFilm -> {
                                     lastSentFilmVoltage = 0f
                                     lastSentFilmAtMs = now
-                                    if (VitureSdkBridge.setFilmVoltage(0f) == 0) {
+                                    val rc = VitureSdkBridge.setFilmVoltage(0f)
+                                    if (rc == 0) {
                                         newVoltage = 0f
+                                    } else {
+                                        Log.w(TAG, "Auto-clear setFilmVoltage(0f) failed rc=$rc — reverting phase")
+                                        res = detector.revertFailedClear()
                                     }
                                     lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
                                 }
                                 is LookDownElectrochromicDetector.Action.RestoreFilm -> {
                                     lastSentFilmVoltage = act.targetVoltage
                                     lastSentFilmAtMs = now
-                                    if (VitureSdkBridge.setFilmVoltage(act.targetVoltage) == 0) {
+                                    val rc = VitureSdkBridge.setFilmVoltage(act.targetVoltage)
+                                    if (rc == 0) {
                                         newVoltage = act.targetVoltage
+                                    } else {
+                                        Log.w(TAG, "Auto-restore setFilmVoltage(${act.targetVoltage}) failed rc=$rc — keeping saved tint")
+                                        res = detector.revertFailedRestore(act.targetVoltage)
                                     }
                                     lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
                                 }
@@ -642,5 +692,7 @@ class VitureGlassesController(
         private const val ACTION_USB_PERMISSION = "com.portalpad.app.viture.USB_PERMISSION"
         private const val REQUEST_CODE_USB_PERMISSION = 0x5649
         private const val POLL_INTERVAL_MS = 50L
+        private const val OWN_WRITE_ECHO_WINDOW_MS = 1200L
+        private const val FILM_READ_RETRY_MS = 1000L
     }
 }

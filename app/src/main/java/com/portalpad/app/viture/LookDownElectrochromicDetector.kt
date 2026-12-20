@@ -7,7 +7,7 @@ import kotlin.math.atan2
 /**
  * Pure Kotlin state machine for VITURE electrochromic auto-clear control:
  * - Look-Down Auto-Clear (vertical head pitch, negative = down)
- * - Experimental Look-Away Auto-Clear (horizontal head yaw, left = negative / right = positive)
+ * - Look-Away Auto-Clear (horizontal head yaw, left = negative / right = positive)
  * - Strict hardware-button / manual tint-off priority: when tint is manually off, auto-clear
  *   enters [LookDownPhase.PAUSED_TINT_OFF] and performs zero automatic film writes until the
  *   user turns tint back on.
@@ -50,7 +50,9 @@ class LookDownElectrochromicDetector(
     private var lastTriggerForRestore: ClearTrigger = ClearTrigger.NONE
     private var dwellProgress: Float = 0f
     private var savedVoltage: Float? = null
-    private var rearmWhenSafeRequired: Boolean = false
+    // Separate per-axis re-arm flags ensure a stale/off-center yaw never locks out Look-Down.
+    private var rearmPitchWhenSafe: Boolean = false
+    private var rearmYawWhenSafe: Boolean = false
 
     val lastSmoothedRawElevationDeg: Float? get() = smoothedRawDeg
     val lastRelativeElevationDeg: Float? get() = currentRelativeDeg
@@ -74,7 +76,8 @@ class LookDownElectrochromicDetector(
         clearTimers()
         lastTriggerForRestore = ClearTrigger.NONE
         savedVoltage = null
-        rearmWhenSafeRequired = false
+        rearmPitchWhenSafe = false
+        rearmYawWhenSafe = false
     }
 
     /** Seeds initial manual tint-off state on connect without touching pose history. */
@@ -85,6 +88,8 @@ class LookDownElectrochromicDetector(
             savedVoltage = null
             clearTrigger = ClearTrigger.NONE
             clearTimers()
+            rearmPitchWhenSafe = false
+            rearmYawWhenSafe = false
             phase = LookDownPhase.PAUSED_TINT_OFF
         } else {
             tintManuallyOff = false
@@ -100,6 +105,7 @@ class LookDownElectrochromicDetector(
         yawCenterDeg = rawYaw
         currentRelativeYawDeg = 0f
         yawClearStartMs = null
+        rearmYawWhenSafe = false
         return rawYaw
     }
 
@@ -108,6 +114,35 @@ class LookDownElectrochromicDetector(
         yawCenterDeg = null
         currentRelativeYawDeg = null
         yawClearStartMs = null
+        rearmYawWhenSafe = false
+    }
+
+    /**
+     * Reverts a clear transition when the hardware USB write fails so the next pose sample
+     * retries cleanly instead of stranding the state machine in a cleared phase.
+     */
+    fun revertFailedClear(): UpdateResult {
+        savedVoltage = null
+        clearTrigger = ClearTrigger.NONE
+        lastTriggerForRestore = ClearTrigger.NONE
+        clearTimers()
+        phase = if (tintManuallyOff) LookDownPhase.PAUSED_TINT_OFF else LookDownPhase.NORMAL_VIEWING
+        return snapshot(Action.None)
+    }
+
+    /**
+     * Reverts a restore transition when the hardware USB write fails so the saved tint level
+     * is kept and retried on subsequent safe-zone samples.
+     */
+    fun revertFailedRestore(targetVoltage: Float): UpdateResult {
+        if (tintManuallyOff) {
+            return snapshot(Action.None)
+        }
+        savedVoltage = targetVoltage.coerceIn(0f, 1f)
+        restoreStartMs = null
+        dwellProgress = 0f
+        phase = LookDownPhase.PENDING_RESTORE
+        return snapshot(Action.None)
     }
 
     /**
@@ -125,7 +160,8 @@ class LookDownElectrochromicDetector(
         lastTriggerForRestore = ClearTrigger.NONE
         clearTimers()
         savedVoltage = null
-        rearmWhenSafeRequired = false
+        rearmPitchWhenSafe = false
+        rearmYawWhenSafe = false
         phase = if (tintManuallyOff) LookDownPhase.PAUSED_TINT_OFF else LookDownPhase.IDLE
         return snapshot(action)
     }
@@ -135,6 +171,7 @@ class LookDownElectrochromicDetector(
      */
     fun onLookDownDisabled(): UpdateResult {
         pitchClearStartMs = null
+        rearmPitchWhenSafe = false
         if (clearTrigger == ClearTrigger.LOOK_DOWN) {
             val restoreVoltage = savedVoltage?.takeIf { !tintManuallyOff && it > CLEAR_EPSILON }
             clearTrigger = ClearTrigger.NONE
@@ -152,10 +189,11 @@ class LookDownElectrochromicDetector(
     }
 
     /**
-     * Called when Experimental Look-Away is toggled off while Look-Down may still be active.
+     * Called when Look-Away is toggled off while Look-Down may still be active.
      */
     fun onLookAwayDisabled(): UpdateResult {
         yawClearStartMs = null
+        rearmYawWhenSafe = false
         if (clearTrigger == ClearTrigger.LOOK_AWAY) {
             val restoreVoltage = savedVoltage?.takeIf { !tintManuallyOff && it > CLEAR_EPSILON }
             clearTrigger = ClearTrigger.NONE
@@ -177,8 +215,8 @@ class LookDownElectrochromicDetector(
      *
      * - Turning tint OFF (`<= 0`): pauses auto-clear completely (`PAUSED_TINT_OFF`) and cancels
      *   any pending restore so the glasses stay clear until the user explicitly turns tint back ON.
-     * - Turning tint ON (`> 0`): clears the manual-off lock and resumes auto-clear (waiting until
-     *   straight-ahead viewing before auto-clearing again if currently turned away/looking down).
+     * - Turning tint ON (`> 0`): clears the manual-off lock and resumes auto-clear, re-arming only
+     *   the specific axis (pitch or yaw) that was active when tint was turned back on.
      */
     fun onManualFilmChanged(newVoltage: Float): UpdateResult {
         val clamped = newVoltage.coerceIn(0f, 1f)
@@ -188,19 +226,27 @@ class LookDownElectrochromicDetector(
             clearTrigger = ClearTrigger.NONE
             lastTriggerForRestore = ClearTrigger.NONE
             clearTimers()
-            rearmWhenSafeRequired = false
+            rearmPitchWhenSafe = false
+            rearmYawWhenSafe = false
             phase = LookDownPhase.PAUSED_TINT_OFF
         } else {
             val wasCleared = isClearedPhase(phase)
             val wasPending = phase == LookDownPhase.PENDING_CLEAR
+            val activeTrigger = if (clearTrigger != ClearTrigger.NONE) clearTrigger else lastTriggerForRestore
+            val pitchActive = (wasCleared && (activeTrigger == ClearTrigger.LOOK_DOWN || activeTrigger == ClearTrigger.BOTH)) ||
+                (wasPending && pitchClearStartMs != null)
+            val yawActive = (wasCleared && (activeTrigger == ClearTrigger.LOOK_AWAY || activeTrigger == ClearTrigger.BOTH)) ||
+                (wasPending && yawClearStartMs != null)
+
             tintManuallyOff = false
             savedVoltage = null
             clearTrigger = ClearTrigger.NONE
             lastTriggerForRestore = ClearTrigger.NONE
             clearTimers()
             phase = LookDownPhase.NORMAL_VIEWING
-            // Never immediately override the user turning tint back on while still down or turned away.
-            rearmWhenSafeRequired = wasCleared || wasPending
+            // Never immediately override the user turning tint back on, but keep each axis independent.
+            rearmPitchWhenSafe = pitchActive
+            rearmYawWhenSafe = yawActive
         }
         return snapshot(Action.None)
     }
@@ -222,7 +268,11 @@ class LookDownElectrochromicDetector(
     )
 
     /**
-     * Advances the unified Pitch (Look-Down) + Yaw (Experimental Look-Away) state machine.
+     * Advances the unified Pitch (Look-Down) + Yaw (Look-Away) state machine.
+     *
+     * Passing a negative [currentFilmVoltage] signals that the hardware tint level could not be
+     * read yet on reconnect; in that state, the detector keeps tracking pose without falsely
+     * entering [LookDownPhase.PAUSED_TINT_OFF] or issuing an auto-clear.
      */
     fun onPoseSample(
         rawElevationDeg: Float,
@@ -277,6 +327,15 @@ class LookDownElectrochromicDetector(
             return snapshot(Action.None)
         }
 
+        // Unknown/unreadable tint level right after reconnect: keep tracking pose, don't pause or clear.
+        if (currentFilmVoltage < 0f && !isClearedPhase(phase)) {
+            if (phase == LookDownPhase.IDLE || phase == LookDownPhase.PAUSED_TINT_OFF) {
+                phase = LookDownPhase.NORMAL_VIEWING
+            }
+            clearTimers()
+            return snapshot(Action.None)
+        }
+
         val filmVoltage = currentFilmVoltage.coerceIn(0f, 1f)
 
         // If tint is already off on the glasses outside our own cleared state, pause automatically.
@@ -285,6 +344,8 @@ class LookDownElectrochromicDetector(
             savedVoltage = null
             clearTrigger = ClearTrigger.NONE
             clearTimers()
+            rearmPitchWhenSafe = false
+            rearmYawWhenSafe = false
             phase = LookDownPhase.PAUSED_TINT_OFF
             return snapshot(Action.None)
         }
@@ -298,20 +359,22 @@ class LookDownElectrochromicDetector(
         val downSafe = !cfg.autoClearEnabled || relPitch >= cfg.lookUpAngleDeg
         val awaySafe = !cfg.lookAwayEnabled || abs(relYaw) <= cfg.lookAwayRestoreAngleDeg
 
-        if (rearmWhenSafeRequired) {
-            if (downSafe && awaySafe) {
-                rearmWhenSafeRequired = false
-            } else {
-                clearTimers()
-                return snapshot(Action.None)
-            }
+        // Clear each axis re-arm independently so stale/off-center yaw can never lock out Look-Down.
+        if (rearmPitchWhenSafe && downSafe) {
+            rearmPitchWhenSafe = false
         }
+        if (rearmYawWhenSafe && awaySafe) {
+            rearmYawWhenSafe = false
+        }
+
+        val downCandidate = downTriggered && !rearmPitchWhenSafe
+        val awayCandidate = awayTriggered && !rearmYawWhenSafe
 
         var action: Action = Action.None
 
         if (!isClearedPhase(phase)) {
             // Update independent enter dwell timers for Pitch and Yaw.
-            val pitchProgress = if (downTriggered) {
+            val pitchProgress = if (downCandidate) {
                 val start = pitchClearStartMs ?: nowMs.also { pitchClearStartMs = it }
                 ((nowMs - start).coerceAtLeast(0L).toFloat() / cfg.lookDownDwellMs.toFloat()).coerceIn(0f, 1f)
             } else {
@@ -319,7 +382,7 @@ class LookDownElectrochromicDetector(
                 0f
             }
 
-            val yawProgress = if (awayTriggered) {
+            val yawProgress = if (awayCandidate) {
                 val start = yawClearStartMs ?: nowMs.also { yawClearStartMs = it }
                 ((nowMs - start).coerceAtLeast(0L).toFloat() / cfg.lookAwayDwellMs.toFloat()).coerceIn(0f, 1f)
             } else {
@@ -327,13 +390,13 @@ class LookDownElectrochromicDetector(
                 0f
             }
 
-            val pitchReady = downTriggered && (nowMs - (pitchClearStartMs ?: nowMs)) >= cfg.lookDownDwellMs
-            val yawReady = awayTriggered && (nowMs - (yawClearStartMs ?: nowMs)) >= cfg.lookAwayDwellMs
+            val pitchReady = downCandidate && (nowMs - (pitchClearStartMs ?: nowMs)) >= cfg.lookDownDwellMs
+            val yawReady = awayCandidate && (nowMs - (yawClearStartMs ?: nowMs)) >= cfg.lookAwayDwellMs
 
             if (pitchReady || yawReady) {
                 val trigger = combineTrigger(
-                    down = pitchReady || downTriggered,
-                    away = yawReady || awayTriggered,
+                    down = pitchReady || downCandidate,
+                    away = yawReady || awayCandidate,
                 )
                 clearTrigger = trigger
                 lastTriggerForRestore = trigger
@@ -344,7 +407,7 @@ class LookDownElectrochromicDetector(
                 dwellProgress = 1f
                 phase = clearedPhaseFor(trigger)
                 action = Action.ClearFilm(savedVoltage = filmVoltage, trigger = trigger)
-            } else if (downTriggered || awayTriggered) {
+            } else if (downCandidate || awayCandidate) {
                 phase = LookDownPhase.PENDING_CLEAR
                 dwellProgress = maxOf(pitchProgress, yawProgress)
             } else {
@@ -352,14 +415,21 @@ class LookDownElectrochromicDetector(
                 dwellProgress = 0f
             }
         } else {
-            // Currently cleared: keep trigger label updated for accurate UI feedback.
-            val activeNow = combineTrigger(down = downTriggered, away = awayTriggered)
+            // Currently cleared: keep trigger label updated for accurate UI feedback (ignoring disarmed axes).
+            val activeNow = combineTrigger(down = downCandidate, away = awayCandidate)
             if (activeNow != ClearTrigger.NONE) {
                 clearTrigger = activeNow
                 lastTriggerForRestore = activeNow
             }
 
-            if (downSafe && awaySafe) {
+            val needPitchSafe = lastTriggerForRestore == ClearTrigger.LOOK_DOWN ||
+                lastTriggerForRestore == ClearTrigger.BOTH ||
+                downCandidate
+            val needYawSafe = lastTriggerForRestore == ClearTrigger.LOOK_AWAY ||
+                lastTriggerForRestore == ClearTrigger.BOTH ||
+                awayCandidate
+
+            if ((!needPitchSafe || downSafe) && (!needYawSafe || awaySafe)) {
                 val restoreDelayMs = when (lastTriggerForRestore) {
                     ClearTrigger.LOOK_DOWN -> cfg.lookUpDwellMs
                     ClearTrigger.LOOK_AWAY -> cfg.lookAwayRestoreDwellMs

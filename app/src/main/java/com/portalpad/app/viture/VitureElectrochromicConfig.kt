@@ -5,7 +5,7 @@ import kotlin.math.roundToInt
 
 /**
  * Persisted settings for VITURE electrochromic lens control, Look-Down Auto-Clear,
- * and opt-in Experimental Look-Away (left/right head turn) Auto-Clear.
+ * and opt-in Look-Away (left/right head turn) Auto-Clear.
  * Stored as JSON in DataStore under `viture_electrochromic_config` (automatically backed up).
  */
 @Serializable
@@ -21,7 +21,7 @@ data class VitureElectrochromicConfig(
     val lookUpDwellMs: Int = DEFAULT_LOOK_UP_DWELL_MS,
     /** User-calibrated straight-ahead raw elevation offset in degrees. */
     val baselinePitchOffsetDeg: Float = 0f,
-    /** Experimental opt-in: clear tint when turning head left or right away from center. */
+    /** Opt-in: clear tint when turning head left or right away from center. */
     val lookAwayEnabled: Boolean = false,
     /** Absolute horizontal yaw turn from center required to trigger Look-Away clear (deg). */
     val lookAwayAngleDeg: Float = DEFAULT_LOOK_AWAY_ANGLE_DEG,
