@@ -1,33 +1,35 @@
 package com.portalpad.app.viture
 
+import kotlin.math.abs
 import kotlin.math.asin
+import kotlin.math.atan2
 
 /**
- * Pure Kotlin state machine for Look-Down Auto-Clear electrochromic control.
- *
- * Uses:
- * - Unified elevation convention across Gen1/Gen2 (NWU) and Carina (OpenGL Y-up):
- *   0° = level / straight ahead, negative = looking down, positive = looking up.
- * - Low-pass exponential moving average (EMA) smoothing to suppress micro-jitter.
- * - User-calibrated baseline offset so seated/reclined postures feel natural.
- * - Dual-threshold hysteresis + asymmetric dwell timers to ignore quick glances down
- *   and prevent flickering around the boundary.
- * - Exact float voltage snapshot/restore supporting both binary (One/Pro/Luma) and
- *   multi-level (Beast) electrochromic lenses.
+ * Pure Kotlin state machine for VITURE electrochromic auto-clear control:
+ * - Look-Down Auto-Clear (vertical head pitch, negative = down)
+ * - Experimental Look-Away Auto-Clear (horizontal head yaw, left = negative / right = positive)
+ * - Strict hardware-button / manual tint-off priority: when tint is manually off, auto-clear
+ *   enters [LookDownPhase.PAUSED_TINT_OFF] and performs zero automatic film writes until the
+ *   user turns tint back on.
  */
 class LookDownElectrochromicDetector(
     private val smoothingAlpha: Float = DEFAULT_SMOOTHING_ALPHA,
 ) {
     sealed interface Action {
         data object None : Action
-        data class ClearFilm(val savedVoltage: Float) : Action
+        data class ClearFilm(val savedVoltage: Float, val trigger: ClearTrigger) : Action
         data class RestoreFilm(val targetVoltage: Float) : Action
     }
 
     data class UpdateResult(
         val phase: LookDownPhase,
+        val clearTrigger: ClearTrigger,
+        val tintManuallyOff: Boolean,
         val smoothedRawElevationDeg: Float?,
         val relativeElevationDeg: Float?,
+        val smoothedRawYawDeg: Float?,
+        val relativeYawDeg: Float?,
+        val yawCenterOffsetDeg: Float?,
         val dwellProgress: Float,
         val savedVoltageBeforeClear: Float?,
         val action: Action,
@@ -35,77 +37,196 @@ class LookDownElectrochromicDetector(
 
     private var smoothedRawDeg: Float? = null
     private var currentRelativeDeg: Float? = null
+    private var smoothedRawYawDeg: Float? = null
+    private var yawCenterDeg: Float? = null
+    private var currentRelativeYawDeg: Float? = null
+
     private var phase: LookDownPhase = LookDownPhase.IDLE
-    private var dwellStartMs: Long? = null
+    private var clearTrigger: ClearTrigger = ClearTrigger.NONE
+    private var tintManuallyOff: Boolean = false
+    private var pitchClearStartMs: Long? = null
+    private var yawClearStartMs: Long? = null
+    private var restoreStartMs: Long? = null
+    private var lastTriggerForRestore: ClearTrigger = ClearTrigger.NONE
     private var dwellProgress: Float = 0f
     private var savedVoltage: Float? = null
-    private var rearmAboveLookUpRequired: Boolean = false
+    private var rearmWhenSafeRequired: Boolean = false
 
     val lastSmoothedRawElevationDeg: Float? get() = smoothedRawDeg
     val lastRelativeElevationDeg: Float? get() = currentRelativeDeg
+    val lastSmoothedRawYawDeg: Float? get() = smoothedRawYawDeg
+    val lastRelativeYawDeg: Float? get() = currentRelativeYawDeg
+    val currentYawCenterDeg: Float? get() = yawCenterDeg
     val currentPhase: LookDownPhase get() = phase
+    val currentClearTrigger: ClearTrigger get() = clearTrigger
+    val isTintManuallyOff: Boolean get() = tintManuallyOff
     val savedVoltageBeforeClear: Float? get() = savedVoltage
 
     fun reset() {
         smoothedRawDeg = null
         currentRelativeDeg = null
+        smoothedRawYawDeg = null
+        yawCenterDeg = null
+        currentRelativeYawDeg = null
         phase = LookDownPhase.IDLE
-        dwellStartMs = null
-        dwellProgress = 0f
+        clearTrigger = ClearTrigger.NONE
+        tintManuallyOff = false
+        clearTimers()
+        lastTriggerForRestore = ClearTrigger.NONE
         savedVoltage = null
-        rearmAboveLookUpRequired = false
+        rearmWhenSafeRequired = false
+    }
+
+    /** Seeds initial manual tint-off state on connect without touching pose history. */
+    fun initializeFilmState(initialVoltage: Float) {
+        val clamped = initialVoltage.coerceIn(0f, 1f)
+        if (clamped <= CLEAR_EPSILON) {
+            tintManuallyOff = true
+            savedVoltage = null
+            clearTrigger = ClearTrigger.NONE
+            clearTimers()
+            phase = LookDownPhase.PAUSED_TINT_OFF
+        } else {
+            tintManuallyOff = false
+            if (phase == LookDownPhase.PAUSED_TINT_OFF) {
+                phase = LookDownPhase.NORMAL_VIEWING
+            }
+        }
+    }
+
+    /** Locks the current smoothed yaw heading as straight-ahead `0°`. */
+    fun calibrateYawCenterToCurrent(): Float? {
+        val rawYaw = smoothedRawYawDeg ?: return null
+        yawCenterDeg = rawYaw
+        currentRelativeYawDeg = 0f
+        yawClearStartMs = null
+        return rawYaw
+    }
+
+    /** Clears yaw center so the next incoming pose sample locks a fresh straight-ahead heading. */
+    fun resetYawCenter() {
+        yawCenterDeg = null
+        currentRelativeYawDeg = null
+        yawClearStartMs = null
     }
 
     /**
-     * Called when the user disables Auto-Clear. If lenses are currently cleared by
-     * this detector with a saved non-zero tint, emits [Action.RestoreFilm] immediately.
+     * Called when both Look-Down and Look-Away are disabled.
+     * Restores saved tint immediately if currently cleared and tint wasn't manually turned off.
      */
     fun onDisabled(): UpdateResult {
-        val restoreVoltage = savedVoltage?.takeIf { it > CLEAR_EPSILON }
-        val action = if (
-            restoreVoltage != null &&
-            (phase == LookDownPhase.CLEARED_LOOKING_DOWN || phase == LookDownPhase.PENDING_RESTORE)
-        ) {
+        val restoreVoltage = savedVoltage?.takeIf { !tintManuallyOff && it > CLEAR_EPSILON }
+        val action = if (restoreVoltage != null && isClearedPhase(phase)) {
             Action.RestoreFilm(restoreVoltage)
         } else {
             Action.None
         }
-        phase = LookDownPhase.IDLE
-        dwellStartMs = null
-        dwellProgress = 0f
+        clearTrigger = ClearTrigger.NONE
+        lastTriggerForRestore = ClearTrigger.NONE
+        clearTimers()
         savedVoltage = null
-        rearmAboveLookUpRequired = false
+        rearmWhenSafeRequired = false
+        phase = if (tintManuallyOff) LookDownPhase.PAUSED_TINT_OFF else LookDownPhase.IDLE
         return snapshot(action)
     }
 
     /**
-     * Called when the user manually adjusts tint (via slider or hardware temple button).
-     * While cleared (looking down), a manual change takes precedence so the detector
-     * doesn't fight the user with a stale restore value.
+     * Called when Look-Down is toggled off while Look-Away may still be active.
      */
-    fun onManualFilmChanged(newVoltage: Float): UpdateResult {
-        val clamped = newVoltage.coerceIn(0f, 1f)
-        if (phase == LookDownPhase.CLEARED_LOOKING_DOWN || phase == LookDownPhase.PENDING_RESTORE) {
+    fun onLookDownDisabled(): UpdateResult {
+        pitchClearStartMs = null
+        if (clearTrigger == ClearTrigger.LOOK_DOWN) {
+            val restoreVoltage = savedVoltage?.takeIf { !tintManuallyOff && it > CLEAR_EPSILON }
+            clearTrigger = ClearTrigger.NONE
+            lastTriggerForRestore = ClearTrigger.NONE
+            clearTimers()
             savedVoltage = null
-            dwellStartMs = null
-            dwellProgress = 0f
-            phase = LookDownPhase.NORMAL_VIEWING
-            // If user manually turned tint back on while still looking down, wait until they
-            // look back up above lookUpAngleDeg once before auto-clearing again.
-            rearmAboveLookUpRequired = clamped > CLEAR_EPSILON
-        } else if (phase == LookDownPhase.PENDING_CLEAR && clamped <= CLEAR_EPSILON) {
-            dwellStartMs = null
-            dwellProgress = 0f
-            phase = LookDownPhase.NORMAL_VIEWING
+            phase = if (tintManuallyOff) LookDownPhase.PAUSED_TINT_OFF else LookDownPhase.NORMAL_VIEWING
+            return snapshot(if (restoreVoltage != null) Action.RestoreFilm(restoreVoltage) else Action.None)
+        } else if (clearTrigger == ClearTrigger.BOTH) {
+            clearTrigger = ClearTrigger.LOOK_AWAY
+            lastTriggerForRestore = ClearTrigger.LOOK_AWAY
+            phase = LookDownPhase.CLEARED_LOOKING_AWAY
         }
         return snapshot(Action.None)
     }
 
     /**
-     * Advances the state machine using a new raw elevation sample (degrees, negative = down).
+     * Called when Experimental Look-Away is toggled off while Look-Down may still be active.
+     */
+    fun onLookAwayDisabled(): UpdateResult {
+        yawClearStartMs = null
+        if (clearTrigger == ClearTrigger.LOOK_AWAY) {
+            val restoreVoltage = savedVoltage?.takeIf { !tintManuallyOff && it > CLEAR_EPSILON }
+            clearTrigger = ClearTrigger.NONE
+            lastTriggerForRestore = ClearTrigger.NONE
+            clearTimers()
+            savedVoltage = null
+            phase = if (tintManuallyOff) LookDownPhase.PAUSED_TINT_OFF else LookDownPhase.NORMAL_VIEWING
+            return snapshot(if (restoreVoltage != null) Action.RestoreFilm(restoreVoltage) else Action.None)
+        } else if (clearTrigger == ClearTrigger.BOTH) {
+            clearTrigger = ClearTrigger.LOOK_DOWN
+            lastTriggerForRestore = ClearTrigger.LOOK_DOWN
+            phase = LookDownPhase.CLEARED_LOOKING_DOWN
+        }
+        return snapshot(Action.None)
+    }
+
+    /**
+     * Called when the user manually changes tint via the physical glasses button or app slider.
+     *
+     * - Turning tint OFF (`<= 0`): pauses auto-clear completely (`PAUSED_TINT_OFF`) and cancels
+     *   any pending restore so the glasses stay clear until the user explicitly turns tint back ON.
+     * - Turning tint ON (`> 0`): clears the manual-off lock and resumes auto-clear (waiting until
+     *   straight-ahead viewing before auto-clearing again if currently turned away/looking down).
+     */
+    fun onManualFilmChanged(newVoltage: Float): UpdateResult {
+        val clamped = newVoltage.coerceIn(0f, 1f)
+        if (clamped <= CLEAR_EPSILON) {
+            tintManuallyOff = true
+            savedVoltage = null
+            clearTrigger = ClearTrigger.NONE
+            lastTriggerForRestore = ClearTrigger.NONE
+            clearTimers()
+            rearmWhenSafeRequired = false
+            phase = LookDownPhase.PAUSED_TINT_OFF
+        } else {
+            val wasCleared = isClearedPhase(phase)
+            val wasPending = phase == LookDownPhase.PENDING_CLEAR
+            tintManuallyOff = false
+            savedVoltage = null
+            clearTrigger = ClearTrigger.NONE
+            lastTriggerForRestore = ClearTrigger.NONE
+            clearTimers()
+            phase = LookDownPhase.NORMAL_VIEWING
+            // Never immediately override the user turning tint back on while still down or turned away.
+            rearmWhenSafeRequired = wasCleared || wasPending
+        }
+        return snapshot(Action.None)
+    }
+
+    /**
+     * Convenience overload for elevation-only callers/tests (leaves yaw unchanged / 0°).
      */
     fun onElevationSample(
         rawElevationDeg: Float,
+        currentFilmVoltage: Float,
+        config: VitureElectrochromicConfig,
+        nowMs: Long,
+    ): UpdateResult = onPoseSample(
+        rawElevationDeg = rawElevationDeg,
+        rawYawDeg = smoothedRawYawDeg ?: 0f,
+        currentFilmVoltage = currentFilmVoltage,
+        config = config,
+        nowMs = nowMs,
+    )
+
+    /**
+     * Advances the unified Pitch (Look-Down) + Yaw (Experimental Look-Away) state machine.
+     */
+    fun onPoseSample(
+        rawElevationDeg: Float,
+        rawYawDeg: Float,
         currentFilmVoltage: Float,
         config: VitureElectrochromicConfig,
         nowMs: Long,
@@ -115,124 +236,198 @@ class LookDownElectrochromicDetector(
         }
 
         val cfg = config.sanitized()
-        val prevSmooth = smoothedRawDeg
-        val smooth = if (prevSmooth == null) {
+
+        // Smooth elevation (linear)
+        val prevSmoothPitch = smoothedRawDeg
+        val smoothPitch = if (prevSmoothPitch == null) {
             rawElevationDeg
         } else {
-            prevSmooth + smoothingAlpha * (rawElevationDeg - prevSmooth)
+            prevSmoothPitch + smoothingAlpha * (rawElevationDeg - prevSmoothPitch)
         }
-        smoothedRawDeg = smooth
-        val rel = smooth - cfg.baselinePitchOffsetDeg
-        currentRelativeDeg = rel
+        smoothedRawDeg = smoothPitch
+        val relPitch = smoothPitch - cfg.baselinePitchOffsetDeg
+        currentRelativeDeg = relPitch
 
-        if (!cfg.autoClearEnabled) {
-            val disabled = onDisabled()
-            return disabled.copy(
-                smoothedRawElevationDeg = smooth,
-                relativeElevationDeg = rel,
-            )
+        // Smooth yaw (shortest-angle wrap-around across ±180°)
+        if (rawYawDeg.isFinite()) {
+            val prevSmoothYaw = smoothedRawYawDeg
+            val smoothYaw = if (prevSmoothYaw == null) {
+                wrapAngleDeg(rawYawDeg)
+            } else {
+                val delta = wrapAngleDeg(rawYawDeg - prevSmoothYaw)
+                wrapAngleDeg(prevSmoothYaw + smoothingAlpha * delta)
+            }
+            smoothedRawYawDeg = smoothYaw
+            val center = yawCenterDeg ?: smoothYaw.also { yawCenterDeg = it }
+            currentRelativeYawDeg = wrapAngleDeg(smoothYaw - center)
         }
 
-        if (phase == LookDownPhase.IDLE) {
+        val relYaw = currentRelativeYawDeg ?: 0f
+        val anyEnabled = cfg.autoClearEnabled || cfg.lookAwayEnabled
+
+        if (!anyEnabled) {
+            return onDisabled()
+        }
+
+        // Strict hardware-button / manual tint-off gate: never trigger or restore while tint is off.
+        if (tintManuallyOff) {
+            phase = LookDownPhase.PAUSED_TINT_OFF
+            clearTrigger = ClearTrigger.NONE
+            clearTimers()
+            return snapshot(Action.None)
+        }
+
+        val filmVoltage = currentFilmVoltage.coerceIn(0f, 1f)
+
+        // If tint is already off on the glasses outside our own cleared state, pause automatically.
+        if (!isClearedPhase(phase) && filmVoltage <= CLEAR_EPSILON) {
+            tintManuallyOff = true
+            savedVoltage = null
+            clearTrigger = ClearTrigger.NONE
+            clearTimers()
+            phase = LookDownPhase.PAUSED_TINT_OFF
+            return snapshot(Action.None)
+        }
+
+        if (phase == LookDownPhase.IDLE || phase == LookDownPhase.PAUSED_TINT_OFF) {
             phase = LookDownPhase.NORMAL_VIEWING
         }
 
-        if (rearmAboveLookUpRequired) {
-            if (rel >= cfg.lookUpAngleDeg) {
-                rearmAboveLookUpRequired = false
+        val downTriggered = cfg.autoClearEnabled && relPitch <= cfg.lookDownAngleDeg
+        val awayTriggered = cfg.lookAwayEnabled && abs(relYaw) >= cfg.lookAwayAngleDeg
+        val downSafe = !cfg.autoClearEnabled || relPitch >= cfg.lookUpAngleDeg
+        val awaySafe = !cfg.lookAwayEnabled || abs(relYaw) <= cfg.lookAwayRestoreAngleDeg
+
+        if (rearmWhenSafeRequired) {
+            if (downSafe && awaySafe) {
+                rearmWhenSafeRequired = false
             } else {
-                dwellStartMs = null
-                dwellProgress = 0f
+                clearTimers()
                 return snapshot(Action.None)
             }
         }
 
-        val filmVoltage = currentFilmVoltage.coerceIn(0f, 1f)
         var action: Action = Action.None
 
-        when (phase) {
-            LookDownPhase.IDLE,
-            LookDownPhase.NORMAL_VIEWING,
-            -> {
-                if (rel <= cfg.lookDownAngleDeg) {
-                    phase = LookDownPhase.PENDING_CLEAR
-                    dwellStartMs = nowMs
-                    dwellProgress = 0f
-                } else {
-                    dwellStartMs = null
-                    dwellProgress = 0f
-                }
+        if (!isClearedPhase(phase)) {
+            // Update independent enter dwell timers for Pitch and Yaw.
+            val pitchProgress = if (downTriggered) {
+                val start = pitchClearStartMs ?: nowMs.also { pitchClearStartMs = it }
+                ((nowMs - start).coerceAtLeast(0L).toFloat() / cfg.lookDownDwellMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                pitchClearStartMs = null
+                0f
             }
 
-            LookDownPhase.PENDING_CLEAR -> {
-                if (rel > cfg.lookDownAngleDeg) {
-                    // Quick glance ended before dwell expired — stay tinted.
+            val yawProgress = if (awayTriggered) {
+                val start = yawClearStartMs ?: nowMs.also { yawClearStartMs = it }
+                ((nowMs - start).coerceAtLeast(0L).toFloat() / cfg.lookAwayDwellMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                yawClearStartMs = null
+                0f
+            }
+
+            val pitchReady = downTriggered && (nowMs - (pitchClearStartMs ?: nowMs)) >= cfg.lookDownDwellMs
+            val yawReady = awayTriggered && (nowMs - (yawClearStartMs ?: nowMs)) >= cfg.lookAwayDwellMs
+
+            if (pitchReady || yawReady) {
+                val trigger = combineTrigger(
+                    down = pitchReady || downTriggered,
+                    away = yawReady || awayTriggered,
+                )
+                clearTrigger = trigger
+                lastTriggerForRestore = trigger
+                savedVoltage = filmVoltage
+                pitchClearStartMs = null
+                yawClearStartMs = null
+                restoreStartMs = null
+                dwellProgress = 1f
+                phase = clearedPhaseFor(trigger)
+                action = Action.ClearFilm(savedVoltage = filmVoltage, trigger = trigger)
+            } else if (downTriggered || awayTriggered) {
+                phase = LookDownPhase.PENDING_CLEAR
+                dwellProgress = maxOf(pitchProgress, yawProgress)
+            } else {
+                phase = LookDownPhase.NORMAL_VIEWING
+                dwellProgress = 0f
+            }
+        } else {
+            // Currently cleared: keep trigger label updated for accurate UI feedback.
+            val activeNow = combineTrigger(down = downTriggered, away = awayTriggered)
+            if (activeNow != ClearTrigger.NONE) {
+                clearTrigger = activeNow
+                lastTriggerForRestore = activeNow
+            }
+
+            if (downSafe && awaySafe) {
+                val restoreDelayMs = when (lastTriggerForRestore) {
+                    ClearTrigger.LOOK_DOWN -> cfg.lookUpDwellMs
+                    ClearTrigger.LOOK_AWAY -> cfg.lookAwayRestoreDwellMs
+                    ClearTrigger.BOTH -> maxOf(cfg.lookUpDwellMs, cfg.lookAwayRestoreDwellMs)
+                    ClearTrigger.NONE -> cfg.lookUpDwellMs
+                }
+                val start = restoreStartMs ?: nowMs.also { restoreStartMs = it }
+                val elapsed = (nowMs - start).coerceAtLeast(0L)
+                dwellProgress = (elapsed.toFloat() / restoreDelayMs.toFloat()).coerceIn(0f, 1f)
+                phase = LookDownPhase.PENDING_RESTORE
+                if (elapsed >= restoreDelayMs) {
+                    val toRestore = savedVoltage
+                    savedVoltage = null
+                    clearTrigger = ClearTrigger.NONE
+                    lastTriggerForRestore = ClearTrigger.NONE
+                    clearTimers()
                     phase = LookDownPhase.NORMAL_VIEWING
-                    dwellStartMs = null
-                    dwellProgress = 0f
-                } else {
-                    val start = dwellStartMs ?: nowMs.also { dwellStartMs = it }
-                    val elapsed = (nowMs - start).coerceAtLeast(0L)
-                    val progress = (elapsed.toFloat() / cfg.lookDownDwellMs.toFloat()).coerceIn(0f, 1f)
-                    dwellProgress = progress
-                    if (elapsed >= cfg.lookDownDwellMs) {
-                        phase = LookDownPhase.CLEARED_LOOKING_DOWN
-                        dwellStartMs = null
-                        dwellProgress = 1f
-                        if (filmVoltage > CLEAR_EPSILON) {
-                            savedVoltage = filmVoltage
-                            action = Action.ClearFilm(filmVoltage)
-                        } else {
-                            // User already had lenses clear — do not force tint on when looking up.
-                            savedVoltage = null
-                        }
+                    if (toRestore != null && toRestore > CLEAR_EPSILON) {
+                        action = Action.RestoreFilm(toRestore)
                     }
                 }
-            }
-
-            LookDownPhase.CLEARED_LOOKING_DOWN -> {
-                if (rel >= cfg.lookUpAngleDeg) {
-                    phase = LookDownPhase.PENDING_RESTORE
-                    dwellStartMs = nowMs
-                    dwellProgress = 0f
-                } else {
-                    dwellStartMs = null
-                    dwellProgress = 0f
-                }
-            }
-
-            LookDownPhase.PENDING_RESTORE -> {
-                if (rel < cfg.lookUpAngleDeg) {
-                    // Head dropped back below restore threshold before dwell expired.
-                    phase = LookDownPhase.CLEARED_LOOKING_DOWN
-                    dwellStartMs = null
-                    dwellProgress = 0f
-                } else {
-                    val start = dwellStartMs ?: nowMs.also { dwellStartMs = it }
-                    val elapsed = (nowMs - start).coerceAtLeast(0L)
-                    val progress = (elapsed.toFloat() / cfg.lookUpDwellMs.toFloat()).coerceIn(0f, 1f)
-                    dwellProgress = progress
-                    if (elapsed >= cfg.lookUpDwellMs) {
-                        val toRestore = savedVoltage
-                        savedVoltage = null
-                        dwellStartMs = null
-                        dwellProgress = 0f
-                        phase = LookDownPhase.NORMAL_VIEWING
-                        if (toRestore != null && toRestore > CLEAR_EPSILON) {
-                            action = Action.RestoreFilm(toRestore)
-                        }
-                    }
-                }
+            } else {
+                // Still looking down or turned away (or inside hysteresis band): stay cleared indefinitely.
+                restoreStartMs = null
+                dwellProgress = 0f
+                phase = clearedPhaseFor(clearTrigger)
             }
         }
 
         return snapshot(action)
     }
 
+    private fun isClearedPhase(p: LookDownPhase): Boolean =
+        p == LookDownPhase.CLEARED_LOOKING_DOWN ||
+            p == LookDownPhase.CLEARED_LOOKING_AWAY ||
+            p == LookDownPhase.PENDING_RESTORE
+
+    private fun clearedPhaseFor(trigger: ClearTrigger): LookDownPhase = when (trigger) {
+        ClearTrigger.LOOK_AWAY -> LookDownPhase.CLEARED_LOOKING_AWAY
+        ClearTrigger.LOOK_DOWN,
+        ClearTrigger.BOTH,
+        ClearTrigger.NONE,
+        -> LookDownPhase.CLEARED_LOOKING_DOWN
+    }
+
+    private fun combineTrigger(down: Boolean, away: Boolean): ClearTrigger = when {
+        down && away -> ClearTrigger.BOTH
+        down -> ClearTrigger.LOOK_DOWN
+        away -> ClearTrigger.LOOK_AWAY
+        else -> ClearTrigger.NONE
+    }
+
+    private fun clearTimers() {
+        pitchClearStartMs = null
+        yawClearStartMs = null
+        restoreStartMs = null
+        dwellProgress = 0f
+    }
+
     private fun snapshot(action: Action): UpdateResult = UpdateResult(
         phase = phase,
+        clearTrigger = clearTrigger,
+        tintManuallyOff = tintManuallyOff,
         smoothedRawElevationDeg = smoothedRawDeg,
         relativeElevationDeg = currentRelativeDeg,
+        smoothedRawYawDeg = smoothedRawYawDeg,
+        relativeYawDeg = currentRelativeYawDeg,
+        yawCenterOffsetDeg = yawCenterDeg,
         dwellProgress = dwellProgress,
         savedVoltageBeforeClear = savedVoltage,
         action = action,
@@ -242,13 +437,17 @@ class LookDownElectrochromicDetector(
         const val DEFAULT_SMOOTHING_ALPHA = 0.28f
         const val CLEAR_EPSILON = 0.001f
 
+        /** Wraps any angle in degrees into `(-180f, 180f]`. */
+        fun wrapAngleDeg(angleDeg: Float): Float {
+            var a = angleDeg % 360f
+            if (a > 180f) a -= 360f
+            if (a <= -180f) a += 360f
+            return a
+        }
+
         /**
          * Normalizes raw SDK pose samples into a unified elevation angle in degrees:
          * `0°` = straight ahead, negative = looking down, positive = looking up.
-         *
-         * - Gen1/Gen2 (NWU frame): `pose7 = [roll, pitch, yaw, qw, qx, qy, qz]` -> `-pitch`.
-         * - Carina (OpenGL Y-up frame): `pose7 = [px, py, pz, qw, qx, qy, qz]` -> `asin(fwd.y)`
-         *   where `fwd = quat * (0, 0, -1)`.
          */
         fun normalizeElevationDeg(pose7: FloatArray, deviceType: Int): Float {
             if (pose7.size < 7) return Float.NaN
@@ -257,13 +456,32 @@ class LookDownElectrochromicDetector(
                 val qx = pose7[4]
                 val qy = pose7[5]
                 val qz = pose7[6]
-                // Rotate (0, 0, -1) by unit quaternion (w, x, y, z) and extract the Y component:
-                // fwd.y = -2 * (qy*qz - qw*qx) = 2 * (qw*qx - qy*qz)
                 val fwdY = 2.0 * (qw.toDouble() * qx.toDouble() - qy.toDouble() * qz.toDouble())
                 Math.toDegrees(asin(fwdY.coerceIn(-1.0, 1.0))).toFloat()
             } else {
                 // Gen1/Gen2 NWU frame: positive pitch = nose down, negate so down is negative.
                 -pose7[1]
+            }
+        }
+
+        /**
+         * Normalizes raw SDK pose samples into a unified horizontal yaw angle in degrees:
+         * `0°` = straight ahead, negative = turning LEFT, positive = turning RIGHT.
+         */
+        fun normalizeYawDeg(pose7: FloatArray, deviceType: Int): Float {
+            if (pose7.size < 7) return Float.NaN
+            return if (deviceType == VitureModels.DEVICE_TYPE_CARINA) {
+                val qw = pose7[3].toDouble()
+                val qx = pose7[4].toDouble()
+                val qy = pose7[5].toDouble()
+                val qz = pose7[6].toDouble()
+                // Forward vector (0, 0, -1) rotated by unit quaternion (w, x, y, z) in OpenGL Y-up:
+                val fwdX = -2.0 * (qw * qy + qx * qz)
+                val fwdZ = -(1.0 - 2.0 * (qx * qx + qy * qy))
+                wrapAngleDeg(Math.toDegrees(atan2(fwdX, -fwdZ)).toFloat())
+            } else {
+                // Gen1/Gen2 NWU frame: positive yaw = CCW (leftward) -> negate so right is positive.
+                wrapAngleDeg(-pose7[2])
             }
         }
     }

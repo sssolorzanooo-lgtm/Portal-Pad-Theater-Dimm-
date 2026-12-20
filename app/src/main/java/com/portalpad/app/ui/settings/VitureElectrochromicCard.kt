@@ -1,5 +1,6 @@
 package com.portalpad.app.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -22,8 +23,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveRedEye
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +67,7 @@ import com.portalpad.app.ui.theme.PhoneSurfaceElevated
 import com.portalpad.app.ui.theme.PhoneSurfaceVariant
 import com.portalpad.app.ui.theme.PhoneTeal
 import com.portalpad.app.ui.theme.PhoneWarning
+import com.portalpad.app.viture.ClearTrigger
 import com.portalpad.app.viture.LookDownPhase
 import com.portalpad.app.viture.VitureConnectionStatus
 import com.portalpad.app.viture.VitureElectrochromicConfig
@@ -112,6 +116,22 @@ internal fun VitureElectrochromicSectionCard(
             onLookUpDwellChange = { ms ->
                 controller.updateConfig { it.copy(lookUpDwellMs = ms) }
             },
+            onLookAwayToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookAwayEnabled = enabled) }
+            },
+            onLookAwayAngleChange = { deg ->
+                controller.updateConfig { it.withLookAwayAngle(deg) }
+            },
+            onLookAwayRestoreAngleChange = { deg ->
+                controller.updateConfig { it.withLookAwayRestoreAngle(deg) }
+            },
+            onLookAwayDwellChange = { ms ->
+                controller.updateConfig { it.copy(lookAwayDwellMs = ms) }
+            },
+            onLookAwayRestoreDwellChange = { ms ->
+                controller.updateConfig { it.copy(lookAwayRestoreDwellMs = ms) }
+            },
             onCalibrateStraightAhead = {
                 app.injector.buzz(longPress = false)
                 controller.calibrateStraightAhead()
@@ -135,13 +155,18 @@ internal fun VitureElectrochromicCardBody(
     onLookUpAngleChange: (Float) -> Unit,
     onLookDownDwellChange: (Int) -> Unit,
     onLookUpDwellChange: (Int) -> Unit,
+    onLookAwayToggle: (Boolean) -> Unit,
+    onLookAwayAngleChange: (Float) -> Unit,
+    onLookAwayRestoreAngleChange: (Float) -> Unit,
+    onLookAwayDwellChange: (Int) -> Unit,
+    onLookAwayRestoreDwellChange: (Int) -> Unit,
     onCalibrateStraightAhead: () -> Unit,
     onResetCalibration: () -> Unit,
 ) {
     val cleanCfg = remember(config) { config.sanitized() }
 
     Text(
-        text = "Control electrochromic lens tint directly and automatically clear lenses when looking down at your phone. Supports VITURE Pro XR, Luma Pro, One, and Beast models.",
+        text = "Control electrochromic lens tint directly and automatically clear lenses when looking down at your phone. Auto-clear only runs while tint is turned on — pressing the glasses button to disable tint pauses it.",
         color = PhoneOnSurfaceMuted,
         style = MaterialTheme.typography.bodySmall,
     )
@@ -201,8 +226,45 @@ internal fun VitureElectrochromicCardBody(
         )
     }
 
+    // ── Paused (glasses button / tint off) notice ──────────────────────────
+    if (state.supportsElectrochromic &&
+        (state.lookDownPhase == LookDownPhase.PAUSED_TINT_OFF || state.tintManuallyOff) &&
+        (cleanCfg.autoClearEnabled || cleanCfg.lookAwayEnabled)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(PhoneWarning.copy(alpha = 0.14f))
+                .border(1.dp, PhoneWarning.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("viture_paused_tint_off_banner"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.PauseCircleOutline,
+                contentDescription = null,
+                tint = PhoneWarning,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "Paused — tint is off. Turn tint back on using the glasses button or slider to resume auto-clear.",
+                color = PhoneWarning,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+
+    // ── Temporarily cleared notice ─────────────────────────────────────────
     if (state.isTemporarilyCleared) {
         val restorePct = ((state.savedVoltageBeforeClear ?: 0f) * 100f).roundToInt()
+        val reasonText = when (state.clearTrigger) {
+            ClearTrigger.LOOK_AWAY -> "looking away"
+            ClearTrigger.BOTH -> "looking down & away"
+            ClearTrigger.LOOK_DOWN, ClearTrigger.NONE -> "looking down"
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -220,7 +282,7 @@ internal fun VitureElectrochromicCardBody(
                     .background(PhoneTeal),
             )
             Text(
-                text = "Temporarily cleared — will restore to $restorePct% when looking back up.",
+                text = "Temporarily cleared ($reasonText) — will restore to $restorePct% when looking straight again.",
                 color = PhoneTeal,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
@@ -234,7 +296,7 @@ internal fun VitureElectrochromicCardBody(
         state = state,
     )
 
-    // ── Angle & Dwell Tuning Sliders ───────────────────────────────────────
+    // ── Look-Down Angle & Dwell Tuning Sliders ─────────────────────────────
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -245,7 +307,7 @@ internal fun VitureElectrochromicCardBody(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "Trigger Angles & Timing",
+            text = "Look-Down Angles & Timing",
             color = PhoneOnSurface,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
@@ -296,15 +358,146 @@ internal fun VitureElectrochromicCardBody(
         )
     }
 
-    // ── Baseline posture calibration ───────────────────────────────────────
-    val canCalibrate = state.imuActive && state.smoothedRawElevationDeg != null
+    // ── Experimental Look-Away (Left / Right Turn) ─────────────────────────
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(PhoneSurfaceElevated.copy(alpha = 0.55f))
+            .border(
+                width = 1.dp,
+                color = if (cleanCfg.lookAwayEnabled) PhoneWarning.copy(alpha = 0.55f) else PhonePrimaryDim.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { onLookAwayToggle(!cleanCfg.lookAwayEnabled) }
+                .testTag("viture_look_away_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.SwapHoriz,
+                contentDescription = null,
+                tint = if (cleanCfg.lookAwayEnabled) PhoneWarning else PhoneOnSurfaceDim,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Look-Away Auto-Clear",
+                        color = PhoneOnSurface,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(PhoneWarning.copy(alpha = 0.18f))
+                            .border(1.dp, PhoneWarning.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "EXPERIMENTAL",
+                            color = PhoneWarning,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Text(
+                    text = "Turns tint off when you turn left or right to talk or react to a noise, then restores when looking straight again.",
+                    color = PhoneOnSurfaceMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Switch(
+                checked = cleanCfg.lookAwayEnabled,
+                onCheckedChange = onLookAwayToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PhoneOnSurface,
+                    checkedTrackColor = PhoneWarning,
+                    uncheckedThumbColor = PhoneOnSurfaceMuted,
+                    uncheckedTrackColor = PhoneSurfaceVariant,
+                ),
+                modifier = Modifier.testTag("viture_look_away_switch"),
+            )
+        }
+
+        AnimatedVisibility(visible = cleanCfg.lookAwayEnabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                VitureYawHeadingGauge(
+                    config = cleanCfg,
+                    state = state,
+                )
+
+                LabeledSettingSlider(
+                    label = "Look-away turn angle",
+                    valueLabel = "±${cleanCfg.lookAwayAngleDeg.roundToInt()}°",
+                    value = cleanCfg.lookAwayAngleDeg,
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_AWAY_ANGLE_DEG..VitureElectrochromicConfig.MAX_LOOK_AWAY_ANGLE_DEG,
+                    onValueChange = onLookAwayAngleChange,
+                    testTag = "viture_look_away_angle_slider",
+                )
+
+                LabeledSettingSlider(
+                    label = "Look-center restore angle",
+                    valueLabel = "±${cleanCfg.lookAwayRestoreAngleDeg.roundToInt()}°",
+                    value = cleanCfg.lookAwayRestoreAngleDeg,
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_AWAY_RESTORE_ANGLE_DEG..VitureElectrochromicConfig.MAX_LOOK_AWAY_RESTORE_ANGLE_DEG,
+                    onValueChange = onLookAwayRestoreAngleChange,
+                    testTag = "viture_look_away_restore_angle_slider",
+                )
+
+                LabeledSettingSlider(
+                    label = "Look-away hold delay",
+                    valueLabel = "${cleanCfg.lookAwayDwellMs} ms",
+                    value = cleanCfg.lookAwayDwellMs.toFloat(),
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_AWAY_DWELL_MS.toFloat()..VitureElectrochromicConfig.MAX_LOOK_AWAY_DWELL_MS.toFloat(),
+                    onValueChange = { onLookAwayDwellChange((it / 50f).roundToInt() * 50) },
+                    testTag = "viture_look_away_dwell_slider",
+                )
+
+                LabeledSettingSlider(
+                    label = "Look-center restore delay",
+                    valueLabel = "${cleanCfg.lookAwayRestoreDwellMs} ms",
+                    value = cleanCfg.lookAwayRestoreDwellMs.toFloat(),
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_AWAY_RESTORE_DWELL_MS.toFloat()..VitureElectrochromicConfig.MAX_LOOK_AWAY_RESTORE_DWELL_MS.toFloat(),
+                    onValueChange = { onLookAwayRestoreDwellChange((it / 50f).roundToInt() * 50) },
+                    testTag = "viture_look_away_restore_dwell_slider",
+                )
+
+                Text(
+                    text = "Stays cleared until you look back near center. Tap Calibrate straight below if you shift your chair or seating direction.",
+                    color = PhoneOnSurfaceDim,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+
+    // ── Baseline posture & heading calibration ─────────────────────────────
+    val canCalibrate = state.imuActive &&
+        (state.smoothedRawElevationDeg != null || state.smoothedRawYawDeg != null)
     val offsetLabel = formatSignedDeg(cleanCfg.baselinePitchOffsetDeg)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "Straight-ahead baseline: $offsetLabel",
+            text = if (cleanCfg.lookAwayEnabled) {
+                "Pitch baseline: $offsetLabel · Yaw center: ${state.yawCenterOffsetDeg?.let { "set" } ?: "auto on first pose"}"
+            } else {
+                "Straight-ahead baseline: $offsetLabel"
+            },
             color = PhoneOnSurfaceMuted,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -338,7 +531,7 @@ internal fun VitureElectrochromicCardBody(
 
             OutlinedButton(
                 onClick = onResetCalibration,
-                enabled = cleanCfg.baselinePitchOffsetDeg != 0f,
+                enabled = cleanCfg.baselinePitchOffsetDeg != 0f || state.yawCenterOffsetDeg != null,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -574,17 +767,24 @@ private fun ViturePitchHorizonCard(
 ) {
     val phaseLabel = when (state.lookDownPhase) {
         LookDownPhase.NORMAL_VIEWING -> "Straight Ahead"
+        LookDownPhase.PAUSED_TINT_OFF -> "Paused — Tint Off"
         LookDownPhase.PENDING_CLEAR -> "Holding Clear…"
-        LookDownPhase.CLEARED_LOOKING_DOWN -> "Cleared — Looking Down"
+        LookDownPhase.CLEARED_LOOKING_DOWN -> {
+            if (state.clearTrigger == ClearTrigger.BOTH) "Cleared — Down & Away" else "Cleared — Looking Down"
+        }
+        LookDownPhase.CLEARED_LOOKING_AWAY -> "Cleared — Looking Away"
         LookDownPhase.PENDING_RESTORE -> "Holding Restore…"
-        LookDownPhase.IDLE -> if (config.autoClearEnabled) "Waiting for IMU" else "Auto-clear paused"
+        LookDownPhase.IDLE -> if (config.autoClearEnabled || config.lookAwayEnabled) "Waiting for IMU" else "Auto-clear paused"
     }
     val phaseColor = when (state.lookDownPhase) {
         LookDownPhase.NORMAL_VIEWING -> PhoneSuccess
+        LookDownPhase.PAUSED_TINT_OFF,
         LookDownPhase.PENDING_CLEAR,
         LookDownPhase.PENDING_RESTORE,
         -> PhoneWarning
-        LookDownPhase.CLEARED_LOOKING_DOWN -> PhoneTeal
+        LookDownPhase.CLEARED_LOOKING_DOWN,
+        LookDownPhase.CLEARED_LOOKING_AWAY,
+        -> PhoneTeal
         LookDownPhase.IDLE -> PhoneOnSurfaceDim
     }
 
@@ -634,7 +834,6 @@ private fun ViturePitchHorizonCard(
             )
         }
 
-        // Visual angle gauge showing Clear zone, Hysteresis hold band, and Normal zone.
         val gaugeTrackColor = PhoneSurfaceElevated
         val gaugeClearColor = PhoneTeal
         val gaugeBandColor = PhoneWarning
@@ -657,35 +856,29 @@ private fun ViturePitchHorizonCard(
             val downFrac = ((config.lookDownAngleDeg - minAxis) / span).coerceIn(0f, 1f)
             val upFrac = ((config.lookUpAngleDeg - minAxis) / span).coerceIn(0f, 1f)
 
-            // Base track
             drawRoundRect(
                 color = gaugeTrackColor,
                 topLeft = Offset(0f, trackTop),
                 size = Size(w, trackH),
                 cornerRadius = r,
             )
-            // Clear zone (left of lookDownAngleDeg)
             drawRoundRect(
                 color = gaugeClearColor.copy(alpha = 0.55f),
                 topLeft = Offset(0f, trackTop),
                 size = Size(w * downFrac, trackH),
                 cornerRadius = r,
             )
-            // Hysteresis gap band (lookDown..lookUp)
             drawRect(
                 color = gaugeBandColor.copy(alpha = 0.40f),
                 topLeft = Offset(w * downFrac, trackTop),
                 size = Size((w * (upFrac - downFrac)).coerceAtLeast(2f), trackH),
             )
-            // Straight-ahead / restore zone (right of lookUpAngleDeg)
             drawRoundRect(
                 color = gaugeNormalColor.copy(alpha = 0.35f),
                 topLeft = Offset(w * upFrac, trackTop),
                 size = Size(w * (1f - upFrac), trackH),
                 cornerRadius = r,
             )
-
-            // Threshold divider ticks
             drawLine(
                 color = gaugeClearColor,
                 start = Offset(w * downFrac, 1.dp.toPx()),
@@ -701,7 +894,6 @@ private fun ViturePitchHorizonCard(
                 cap = StrokeCap.Round,
             )
 
-            // Live head-pitch needle
             val markerX = (w * animatedMarker).coerceIn(4.dp.toPx(), w - 4.dp.toPx())
             drawCircle(
                 color = if (relDeg != null) gaugeActiveOuter else gaugeInactiveDot,
@@ -747,6 +939,180 @@ private fun ViturePitchHorizonCard(
                     .fillMaxWidth()
                     .height(6.dp)
                     .clip(RoundedCornerShape(3.dp)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VitureYawHeadingGauge(
+    config: VitureElectrochromicConfig,
+    state: VitureRuntimeState,
+) {
+    val relYaw = state.relativeYawDeg
+    val minAxis = -90f
+    val maxAxis = 90f
+    val span = maxAxis - minAxis
+
+    val targetFraction = if (relYaw != null) {
+        ((relYaw - minAxis) / span).coerceIn(0f, 1f)
+    } else {
+        0.5f
+    }
+    val animatedYaw by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = spring(stiffness = 220f),
+        label = "vitureYawMarker",
+    )
+
+    val gaugeClearColor = PhoneTeal
+    val gaugeBandColor = PhoneWarning
+    val gaugeCenterColor = PhoneSuccess
+    val gaugeInactiveDot = PhoneOnSurfaceDim
+    val gaugeInactiveInner = PhoneSurfaceVariant
+    val gaugeActiveOuter = PhoneOnSurface
+
+    val dotColor = when {
+        relYaw == null -> gaugeInactiveDot
+        state.lookDownPhase == LookDownPhase.PAUSED_TINT_OFF -> PhoneWarning
+        kotlin.math.abs(relYaw) >= config.lookAwayAngleDeg -> PhoneTeal
+        kotlin.math.abs(relYaw) <= config.lookAwayRestoreAngleDeg -> PhoneSuccess
+        else -> PhoneWarning
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(PhoneSurfaceVariant.copy(alpha = 0.7f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Live Yaw Heading",
+                color = PhoneOnSurfaceMuted,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = relYaw?.let {
+                    when {
+                        it.roundToInt() < 0 -> "Left ${kotlin.math.abs(it.roundToInt())}°"
+                        it.roundToInt() > 0 -> "Right ${it.roundToInt()}°"
+                        else -> "Center 0°"
+                    }
+                } ?: "—",
+                color = PhoneOnSurface,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.testTag("viture_live_yaw_text"),
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .semantics { contentDescription = "Live head yaw heading gauge" },
+        ) {
+            val w = size.width
+            val h = size.height
+            val trackH = 10.dp.toPx()
+            val trackTop = (h - trackH) / 2f
+            val r = CornerRadius(trackH / 2f, trackH / 2f)
+
+            val leftClearEnd = ((-config.lookAwayAngleDeg - minAxis) / span).coerceIn(0f, 1f)
+            val leftCenterStart = ((-config.lookAwayRestoreAngleDeg - minAxis) / span).coerceIn(0f, 1f)
+            val rightCenterEnd = ((config.lookAwayRestoreAngleDeg - minAxis) / span).coerceIn(0f, 1f)
+            val rightClearStart = ((config.lookAwayAngleDeg - minAxis) / span).coerceIn(0f, 1f)
+
+            // Full base clear background (left & right clear zones)
+            drawRoundRect(
+                color = gaugeClearColor.copy(alpha = 0.55f),
+                topLeft = Offset(0f, trackTop),
+                size = Size(w, trackH),
+                cornerRadius = r,
+            )
+            // Left hysteresis band
+            drawRect(
+                color = gaugeBandColor.copy(alpha = 0.45f),
+                topLeft = Offset(w * leftClearEnd, trackTop),
+                size = Size((w * (leftCenterStart - leftClearEnd)).coerceAtLeast(2f), trackH),
+            )
+            // Center safe zone
+            drawRect(
+                color = gaugeCenterColor.copy(alpha = 0.42f),
+                topLeft = Offset(w * leftCenterStart, trackTop),
+                size = Size((w * (rightCenterEnd - leftCenterStart)).coerceAtLeast(2f), trackH),
+            )
+            // Right hysteresis band
+            drawRect(
+                color = gaugeBandColor.copy(alpha = 0.45f),
+                topLeft = Offset(w * rightCenterEnd, trackTop),
+                size = Size((w * (rightClearStart - rightCenterEnd)).coerceAtLeast(2f), trackH),
+            )
+
+            // Turn threshold divider ticks
+            drawLine(
+                color = gaugeClearColor,
+                start = Offset(w * leftClearEnd, 1.dp.toPx()),
+                end = Offset(w * leftClearEnd, h - 1.dp.toPx()),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = gaugeClearColor,
+                start = Offset(w * rightClearStart, 1.dp.toPx()),
+                end = Offset(w * rightClearStart, h - 1.dp.toPx()),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            // Center 0° tick
+            drawLine(
+                color = gaugeCenterColor,
+                start = Offset(w * 0.5f, 3.dp.toPx()),
+                end = Offset(w * 0.5f, h - 3.dp.toPx()),
+                strokeWidth = 1.5.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+
+            // Live yaw needle
+            val markerX = (w * animatedYaw).coerceIn(4.dp.toPx(), w - 4.dp.toPx())
+            drawCircle(
+                color = if (relYaw != null) gaugeActiveOuter else gaugeInactiveDot,
+                radius = 7.dp.toPx(),
+                center = Offset(markerX, h / 2f),
+            )
+            drawCircle(
+                color = if (relYaw != null) dotColor else gaugeInactiveInner,
+                radius = 3.5.dp.toPx(),
+                center = Offset(markerX, h / 2f),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Left (-90°)",
+                color = PhoneTeal,
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Text(
+                text = "Center ±${config.lookAwayRestoreAngleDeg.roundToInt()}° · Clear ±${config.lookAwayAngleDeg.roundToInt()}°",
+                color = PhoneOnSurfaceDim,
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Text(
+                text = "Right (+90°)",
+                color = PhoneTeal,
+                style = MaterialTheme.typography.labelSmall,
             )
         }
     }

@@ -131,11 +131,7 @@ class VitureGlassesController(
                 val sanitized = incoming.sanitized()
                 val prev = currentConfig
                 currentConfig = sanitized
-                if (prev.autoClearEnabled && !sanitized.autoClearEnabled) {
-                    handleAutoClearDisabled()
-                } else if (!prev.autoClearEnabled && sanitized.autoClearEnabled) {
-                    syncImuRunningState()
-                }
+                handleConfigTransition(prev, sanitized)
             }
         }
 
@@ -237,6 +233,8 @@ class VitureGlassesController(
                 filmVoltage = snapped,
                 savedVoltageBeforeClear = updated.savedVoltageBeforeClear,
                 lookDownPhase = updated.phase,
+                clearTrigger = updated.clearTrigger,
+                tintManuallyOff = updated.tintManuallyOff,
                 dwellProgress = updated.dwellProgress,
             )
         }
@@ -250,29 +248,48 @@ class VitureGlassesController(
         }
     }
 
-    /** Saves the current smoothed raw elevation as the user's `0°` straight-ahead reference. */
+    /** Saves the current smoothed pitch & yaw as the user's `0°` straight-ahead reference. */
     fun calibrateStraightAhead() {
-        val raw = detector.lastSmoothedRawElevationDeg ?: return
-        val updated = currentConfig.copy(baselinePitchOffsetDeg = raw).sanitized()
+        val rawPitch = detector.lastSmoothedRawElevationDeg
+        val rawYaw = detector.calibrateYawCenterToCurrent()
+        if (rawPitch == null && rawYaw == null) return
+        val updated = if (rawPitch != null) {
+            currentConfig.copy(baselinePitchOffsetDeg = rawPitch).sanitized()
+        } else {
+            currentConfig
+        }
         currentConfig = updated
-        scope.launch { prefs.setVitureElectrochromicConfig(updated) }
+        if (rawPitch != null) {
+            scope.launch { prefs.setVitureElectrochromicConfig(updated) }
+        }
         _state.update {
             it.copy(
-                relativeElevationDeg = 0f,
-                statusMessage = "Straight-ahead angle calibrated (${formatSignedDeg(raw)}).",
+                relativeElevationDeg = if (rawPitch != null) 0f else it.relativeElevationDeg,
+                relativeYawDeg = if (rawYaw != null) 0f else it.relativeYawDeg,
+                yawCenterOffsetDeg = rawYaw ?: it.yawCenterOffsetDeg,
+                statusMessage = when {
+                    rawPitch != null && rawYaw != null ->
+                        "Straight-ahead calibrated (pitch ${formatSignedDeg(rawPitch)}, yaw centered)."
+                    rawPitch != null ->
+                        "Straight-ahead pitch calibrated (${formatSignedDeg(rawPitch)})."
+                    else -> "Straight-ahead yaw centered."
+                },
             )
         }
     }
 
-    /** Resets baseline angle calibration back to `0°`. */
+    /** Resets baseline pitch offset to `0°` and re-captures yaw center on next pose sample. */
     fun resetBaselineOffset() {
+        detector.resetYawCenter()
         val updated = currentConfig.copy(baselinePitchOffsetDeg = 0f).sanitized()
         currentConfig = updated
         scope.launch { prefs.setVitureElectrochromicConfig(updated) }
         _state.update {
             it.copy(
                 relativeElevationDeg = detector.lastSmoothedRawElevationDeg,
-                statusMessage = "Angle calibration reset to 0°.",
+                relativeYawDeg = null,
+                yawCenterOffsetDeg = null,
+                statusMessage = "Straight-ahead calibration reset.",
             )
         }
     }
@@ -282,11 +299,7 @@ class VitureGlassesController(
         val prev = currentConfig
         currentConfig = next
         scope.launch { prefs.setVitureElectrochromicConfig(next) }
-        if (prev.autoClearEnabled && !next.autoClearEnabled) {
-            handleAutoClearDisabled()
-        } else if (!prev.autoClearEnabled && next.autoClearEnabled) {
-            syncImuRunningState()
-        }
+        handleConfigTransition(prev, next)
     }
 
     fun disconnect(message: String? = null) {
@@ -384,8 +397,10 @@ class VitureGlassesController(
                 return@launch
             }
 
+            detector.initializeFilmState(initVoltage)
+            val anyEnabled = currentConfig.autoClearEnabled || currentConfig.lookAwayEnabled
             var imuOpened = false
-            if (currentConfig.autoClearEnabled) {
+            if (anyEnabled) {
                 imuOpened = VitureSdkBridge.openImu() == 0
                 if (!imuOpened) {
                     Log.w(TAG, "openImu failed for $marketName (PID=0x${device.productId.toString(16)})")
@@ -400,14 +415,15 @@ class VitureGlassesController(
                     deviceType = devType,
                     maxFilmLevel = maxFilm,
                     filmVoltage = initVoltage.coerceIn(0f, 1f),
-                    lookDownPhase = if (currentConfig.autoClearEnabled && imuOpened) {
-                        LookDownPhase.NORMAL_VIEWING
-                    } else {
-                        LookDownPhase.IDLE
+                    lookDownPhase = when {
+                        detector.isTintManuallyOff -> LookDownPhase.PAUSED_TINT_OFF
+                        anyEnabled && imuOpened -> LookDownPhase.NORMAL_VIEWING
+                        else -> LookDownPhase.IDLE
                     },
+                    tintManuallyOff = detector.isTintManuallyOff,
                     imuActive = imuOpened,
                     sdkAvailable = true,
-                    statusMessage = if (!imuOpened && currentConfig.autoClearEnabled) {
+                    statusMessage = if (!imuOpened && anyEnabled) {
                         "Tint connected; head-tracking IMU unavailable in current glasses mode."
                     } else {
                         null
@@ -419,14 +435,44 @@ class VitureGlassesController(
         }
     }
 
-    private fun handleAutoClearDisabled() {
-        val result = detector.onDisabled()
+    private fun handleConfigTransition(
+        prev: VitureElectrochromicConfig,
+        next: VitureElectrochromicConfig,
+    ) {
+        val prevAny = prev.autoClearEnabled || prev.lookAwayEnabled
+        val nextAny = next.autoClearEnabled || next.lookAwayEnabled
+
+        if (!prev.lookAwayEnabled && next.lookAwayEnabled) {
+            detector.resetYawCenter()
+        }
+
+        if (prevAny && !nextAny) {
+            applyDetectorDisableResult(detector.onDisabled(), closeImu = true)
+        } else {
+            if (prev.autoClearEnabled && !next.autoClearEnabled) {
+                applyDetectorDisableResult(detector.onLookDownDisabled(), closeImu = false)
+            }
+            if (prev.lookAwayEnabled && !next.lookAwayEnabled) {
+                applyDetectorDisableResult(detector.onLookAwayDisabled(), closeImu = false)
+            }
+            if (!prevAny && nextAny) {
+                syncImuRunningState()
+            }
+        }
+    }
+
+    private fun applyDetectorDisableResult(
+        result: LookDownElectrochromicDetector.UpdateResult,
+        closeImu: Boolean,
+    ) {
         val restore = (result.action as? LookDownElectrochromicDetector.Action.RestoreFilm)?.targetVoltage
         _state.update {
             it.copy(
                 lookDownPhase = result.phase,
-                dwellProgress = 0f,
-                savedVoltageBeforeClear = null,
+                clearTrigger = result.clearTrigger,
+                tintManuallyOff = result.tintManuallyOff,
+                dwellProgress = result.dwellProgress,
+                savedVoltageBeforeClear = result.savedVoltageBeforeClear,
                 filmVoltage = restore ?: it.filmVoltage,
             )
         }
@@ -437,22 +483,29 @@ class VitureGlassesController(
                 VitureSdkBridge.setFilmVoltage(restore)
                 lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
             }
-            if (activeDevice != null) {
-                VitureSdkBridge.closeImu()
+            if (closeImu) {
+                if (activeDevice != null) {
+                    VitureSdkBridge.closeImu()
+                }
+                _state.update { it.copy(imuActive = false) }
             }
-            _state.update { it.copy(imuActive = false) }
         }
     }
 
     private fun syncImuRunningState() {
         if (!_state.value.supportsElectrochromic) return
+        val anyEnabled = currentConfig.autoClearEnabled || currentConfig.lookAwayEnabled
         scope.launch(sdkDispatcher) {
-            if (currentConfig.autoClearEnabled && !_state.value.imuActive) {
+            if (anyEnabled && !_state.value.imuActive) {
                 val ok = VitureSdkBridge.openImu() == 0
                 _state.update {
                     it.copy(
                         imuActive = ok,
-                        lookDownPhase = if (ok) LookDownPhase.NORMAL_VIEWING else LookDownPhase.IDLE,
+                        lookDownPhase = when {
+                            detector.isTintManuallyOff -> LookDownPhase.PAUSED_TINT_OFF
+                            ok -> LookDownPhase.NORMAL_VIEWING
+                            else -> LookDownPhase.IDLE
+                        },
                         statusMessage = if (!ok) {
                             "Tint connected; head-tracking IMU unavailable in current glasses mode."
                         } else {
@@ -484,14 +537,17 @@ class VitureGlassesController(
                                 filmVoltage = cached.coerceIn(0f, 1f),
                                 savedVoltageBeforeClear = manual.savedVoltageBeforeClear,
                                 lookDownPhase = manual.phase,
+                                clearTrigger = manual.clearTrigger,
+                                tintManuallyOff = manual.tintManuallyOff,
                                 dwellProgress = manual.dwellProgress,
                             )
                         }
                     }
                 }
 
-                // 2) Feed head-pose elevation into Look-Down Auto-Clear state machine.
-                if (currentConfig.autoClearEnabled && _state.value.imuActive) {
+                // 2) Feed head-pose elevation & yaw into the unified detector.
+                val anyEnabled = currentConfig.autoClearEnabled || currentConfig.lookAwayEnabled
+                if (anyEnabled && _state.value.imuActive) {
                     val snap = VitureSdkBridge.getPoseSnapshot()
                     if (snap != null && snap.size >= 9) {
                         val seq = snap[8]
@@ -499,9 +555,11 @@ class VitureGlassesController(
                         if (seq != lastPoseSeq) {
                             lastPoseSeq = seq
                             val rawElev = LookDownElectrochromicDetector.normalizeElevationDeg(snap, devType)
+                            val rawYaw = LookDownElectrochromicDetector.normalizeYawDeg(snap, devType)
                             val now = SystemClock.elapsedRealtime()
-                            val res = detector.onElevationSample(
+                            val res = detector.onPoseSample(
                                 rawElevationDeg = rawElev,
+                                rawYawDeg = rawYaw,
                                 currentFilmVoltage = _state.value.filmVoltage,
                                 config = currentConfig,
                                 nowMs = now,
@@ -531,7 +589,12 @@ class VitureGlassesController(
                                     filmVoltage = newVoltage,
                                     smoothedRawElevationDeg = res.smoothedRawElevationDeg,
                                     relativeElevationDeg = res.relativeElevationDeg,
+                                    smoothedRawYawDeg = res.smoothedRawYawDeg,
+                                    relativeYawDeg = res.relativeYawDeg,
+                                    yawCenterOffsetDeg = res.yawCenterOffsetDeg,
                                     lookDownPhase = res.phase,
+                                    clearTrigger = res.clearTrigger,
+                                    tintManuallyOff = res.tintManuallyOff,
                                     dwellProgress = res.dwellProgress,
                                     savedVoltageBeforeClear = res.savedVoltageBeforeClear,
                                 )

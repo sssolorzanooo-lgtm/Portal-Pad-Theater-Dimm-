@@ -1,5 +1,6 @@
 package com.portalpad.app
 
+import com.portalpad.app.viture.ClearTrigger
 import com.portalpad.app.viture.LookDownElectrochromicDetector
 import com.portalpad.app.viture.LookDownPhase
 import com.portalpad.app.viture.VitureElectrochromicConfig
@@ -15,19 +16,30 @@ import kotlin.math.sin
 class VitureElectrochromicTest {
 
     @Test
+    fun defaults_matchUpdatedLookDownAndExperimentalLookAwayPreferences() {
+        val cfg = VitureElectrochromicConfig()
+        assertEquals(-35f, cfg.lookDownAngleDeg, 0.01f)
+        assertEquals(-14f, cfg.lookUpAngleDeg, 0.01f)
+        assertEquals(550, cfg.lookDownDwellMs)
+        assertEquals(350, cfg.lookUpDwellMs)
+        assertFalse(cfg.lookAwayEnabled)
+        assertEquals(35f, cfg.lookAwayAngleDeg, 0.01f)
+        assertEquals(18f, cfg.lookAwayRestoreAngleDeg, 0.01f)
+        assertEquals(500, cfg.lookAwayDwellMs)
+        assertEquals(350, cfg.lookAwayRestoreDwellMs)
+    }
+
+    @Test
     fun normalizeElevation_gen1Gen2_negatesNwuPitch() {
-        // NWU pitch +30 deg means looking DOWN 30 deg -> normalized elevation = -30 deg
         val downPose = floatArrayOf(0f, 30f, 15f, 1f, 0f, 0f, 0f)
         assertEquals(-30f, LookDownElectrochromicDetector.normalizeElevationDeg(downPose, VitureModels.DEVICE_TYPE_GEN2), 0.01f)
 
-        // NWU pitch -12 deg means looking UP 12 deg -> normalized elevation = +12 deg
         val upPose = floatArrayOf(0f, -12f, 0f, 1f, 0f, 0f, 0f)
         assertEquals(12f, LookDownElectrochromicDetector.normalizeElevationDeg(upPose, VitureModels.DEVICE_TYPE_GEN1), 0.01f)
     }
 
     @Test
     fun normalizeElevation_carinaQuaternion_matchesOpenGlYUp() {
-        // Pitch DOWN by 35 deg around +X in OpenGL Y-up frame.
         val pitchRad = Math.toRadians(-35.0)
         val qw = cos(pitchRad / 2.0).toFloat()
         val qx = sin(pitchRad / 2.0).toFloat()
@@ -36,10 +48,26 @@ class VitureElectrochromicTest {
     }
 
     @Test
-    fun config_enforcesMinimumHysteresisGap() {
+    fun normalizeYaw_gen1Gen2AndCarina_rightPositiveLeftNegative() {
+        // Gen1/2 NWU: positive yaw = leftward -> negated so right is positive
+        val leftPose = floatArrayOf(0f, 0f, 40f, 1f, 0f, 0f, 0f)
+        assertEquals(-40f, LookDownElectrochromicDetector.normalizeYawDeg(leftPose, VitureModels.DEVICE_TYPE_GEN2), 0.01f)
+
+        // Carina OpenGL Y-up: rotate around +Y by -45 deg (turning RIGHT) -> +45 deg
+        val yawRad = Math.toRadians(-45.0)
+        val qw = cos(yawRad / 2.0).toFloat()
+        val qy = sin(yawRad / 2.0).toFloat()
+        val rightCarina = floatArrayOf(0f, 0f, 0f, qw, 0f, qy, 0f)
+        assertEquals(45f, LookDownElectrochromicDetector.normalizeYawDeg(rightCarina, VitureModels.DEVICE_TYPE_CARINA), 0.1f)
+    }
+
+    @Test
+    fun config_enforcesMinimumHysteresisGapOnPitchAndYaw() {
         val base = VitureElectrochromicConfig(
-            lookDownAngleDeg = -24f,
-            lookUpAngleDeg = -12f,
+            lookDownAngleDeg = -35f,
+            lookUpAngleDeg = -14f,
+            lookAwayAngleDeg = 35f,
+            lookAwayRestoreAngleDeg = 18f,
         )
         val raisedDown = base.withLookDownAngle(-14f)
         assertEquals(-14f, raisedDown.lookDownAngleDeg, 0.01f)
@@ -47,27 +75,32 @@ class VitureElectrochromicTest {
 
         val loweredUp = base.withLookUpAngle(-20f)
         assertEquals(-20f, loweredUp.lookUpAngleDeg, 0.01f)
-        assertEquals(-28f, loweredUp.lookDownAngleDeg, 0.01f)
+        assertEquals(-35f, loweredUp.lookDownAngleDeg, 0.01f) // already satisfies 8° hysteresis
+
+        val pushedDown = base.copy(lookDownAngleDeg = -24f, lookUpAngleDeg = -14f).withLookUpAngle(-20f)
+        assertEquals(-20f, pushedDown.lookUpAngleDeg, 0.01f)
+        assertEquals(-28f, pushedDown.lookDownAngleDeg, 0.01f)
+
+        val tightAway = base.withLookAwayAngle(22f)
+        assertEquals(22f, tightAway.lookAwayAngleDeg, 0.01f)
+        assertEquals(14f, tightAway.lookAwayRestoreAngleDeg, 0.01f)
+
+        val wideRestore = base.withLookAwayRestoreAngle(32f)
+        assertEquals(32f, wideRestore.lookAwayRestoreAngleDeg, 0.01f)
+        assertEquals(40f, wideRestore.lookAwayAngleDeg, 0.01f)
     }
 
     @Test
     fun quickGlanceDown_doesNotClearFilm() {
         val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
-        val cfg = VitureElectrochromicConfig(
-            autoClearEnabled = true,
-            lookDownAngleDeg = -24f,
-            lookUpAngleDeg = -12f,
-            lookDownDwellMs = 550,
-            lookUpDwellMs = 350,
-        )
+        val cfg = VitureElectrochromicConfig()
 
         detector.onElevationSample(0f, 1.0f, cfg, nowMs = 0L)
-        val enter = detector.onElevationSample(-30f, 1.0f, cfg, nowMs = 100L)
+        val enter = detector.onElevationSample(-40f, 1.0f, cfg, nowMs = 100L)
         assertEquals(LookDownPhase.PENDING_CLEAR, enter.phase)
         assertEquals(LookDownElectrochromicDetector.Action.None, enter.action)
 
-        // Hold only 400ms (< 550ms dwell), then glance back up.
-        val mid = detector.onElevationSample(-30f, 1.0f, cfg, nowMs = 500L)
+        val mid = detector.onElevationSample(-40f, 1.0f, cfg, nowMs = 500L)
         assertEquals(LookDownPhase.PENDING_CLEAR, mid.phase)
         assertEquals(LookDownElectrochromicDetector.Action.None, mid.action)
 
@@ -80,31 +113,29 @@ class VitureElectrochromicTest {
     @Test
     fun sustainedLookDownAndReturn_clearsThenRestoresExactMultiLevelTint() {
         val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
-        val cfg = VitureElectrochromicConfig(
-            autoClearEnabled = true,
-            lookDownAngleDeg = -24f,
-            lookUpAngleDeg = -12f,
-            lookDownDwellMs = 550,
-            lookUpDwellMs = 350,
-        )
+        val cfg = VitureElectrochromicConfig()
 
-        // Beast-style multi-level tint at 5/8 = 0.625f
         val initialTint = 0.625f
         detector.onElevationSample(-2f, initialTint, cfg, nowMs = 0L)
-        detector.onElevationSample(-32f, initialTint, cfg, nowMs = 100L)
+        // -30 deg is ABOVE the new -35 deg default -> must stay tinted!
+        val slightDown = detector.onElevationSample(-30f, initialTint, cfg, nowMs = 100L)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, slightDown.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, slightDown.action)
 
-        val cleared = detector.onElevationSample(-32f, initialTint, cfg, nowMs = 660L)
+        // -38 deg crosses -35 deg threshold -> clears after 550ms
+        detector.onElevationSample(-38f, initialTint, cfg, nowMs = 200L)
+        val cleared = detector.onElevationSample(-38f, initialTint, cfg, nowMs = 760L)
         assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, cleared.phase)
-        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(initialTint), cleared.action)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(initialTint, ClearTrigger.LOOK_DOWN), cleared.action)
         assertEquals(initialTint, cleared.savedVoltageBeforeClear ?: -1f, 0.001f)
 
-        // Still inside hysteresis hold band (-18 deg between -24 and -12): must STAY cleared.
-        val holdBand = detector.onElevationSample(-18f, 0f, cfg, nowMs = 1200L)
+        // Inside hysteresis hold band (-20 deg between -35 and -14): stays cleared.
+        val holdBand = detector.onElevationSample(-20f, 0f, cfg, nowMs = 1200L)
         assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, holdBand.phase)
         assertEquals(LookDownElectrochromicDetector.Action.None, holdBand.action)
 
-        // Look back up above -12 deg and hold for >= 350ms -> restore exact 0.625f!
-        val pendingRestore = detector.onElevationSample(-4f, 0f, cfg, nowMs = 1500L)
+        // Return above -14 deg and hold for 350ms -> restores exact 0.625f.
+        val pendingRestore = detector.onElevationSample(-10f, 0f, cfg, nowMs = 1500L)
         assertEquals(LookDownPhase.PENDING_RESTORE, pendingRestore.phase)
         assertEquals(LookDownElectrochromicDetector.Action.None, pendingRestore.action)
 
@@ -115,90 +146,140 @@ class VitureElectrochromicTest {
     }
 
     @Test
-    fun alreadyClearFilm_doesNotAutoEnableTintOnLookUp() {
+    fun hardwareButtonTurningTintOff_pausesAutoClearUntilTurnedBackOn() {
         val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
-        val cfg = VitureElectrochromicConfig(lookDownDwellMs = 300, lookUpDwellMs = 200)
+        val cfg = VitureElectrochromicConfig(lookAwayEnabled = true)
 
-        detector.onElevationSample(0f, 0f, cfg, nowMs = 0L)
-        detector.onElevationSample(-35f, 0f, cfg, nowMs = 100L)
-        val down = detector.onElevationSample(-35f, 0f, cfg, nowMs = 450L)
-        assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, down.phase)
-        assertEquals(LookDownElectrochromicDetector.Action.None, down.action)
-        assertNull(down.savedVoltageBeforeClear)
+        // Start straight-ahead (0 pitch, 0 yaw) with tint OFF on glasses -> paused immediately.
+        detector.initializeFilmState(0f)
+        val paused = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 0L)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, paused.phase)
+        assertTrue(paused.tintManuallyOff)
+        assertEquals(LookDownElectrochromicDetector.Action.None, paused.action)
 
-        detector.onElevationSample(0f, 0f, cfg, nowMs = 600L)
-        val up = detector.onElevationSample(0f, 0f, cfg, nowMs = 900L)
-        assertEquals(LookDownPhase.NORMAL_VIEWING, up.phase)
-        assertEquals(LookDownElectrochromicDetector.Action.None, up.action)
+        val stillPaused = detector.onPoseSample(-45f, 50f, 0f, cfg, nowMs = 2000L)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, stillPaused.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, stillPaused.action)
+
+        // User turns tint ON via glasses button while looking straight ahead -> resumes cleanly.
+        detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 2100L)
+        val reEnabled = detector.onManualFilmChanged(1.0f)
+        assertFalse(reEnabled.tintManuallyOff)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, reEnabled.phase)
+
+        // Now look down past -35 deg -> clears normally.
+        detector.onPoseSample(-40f, 0f, 1.0f, cfg, nowMs = 2200L)
+        val cleared = detector.onPoseSample(-40f, 0f, 1.0f, cfg, nowMs = 2800L)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_DOWN), cleared.action)
+
+        // User hits glasses button to explicitly turn tint OFF while temporarily cleared -> cancels restore!
+        val manualOff = detector.onManualFilmChanged(0f)
+        assertTrue(manualOff.tintManuallyOff)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, manualOff.phase)
+        assertNull(manualOff.savedVoltageBeforeClear)
+
+        // Looking back up must NOT force tint back on.
+        val upAfterManualOff = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 3500L)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, upAfterManualOff.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, upAfterManualOff.action)
+    }
+
+    @Test
+    fun lookAway_clearsLeftAndRight_holdsIndefinitely_andHandlesWrapAround() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(lookAwayEnabled = true)
+
+        // Anchor heading near +170 deg to test wrap-around across ±180 deg!
+        detector.onPoseSample(0f, 170f, 1.0f, cfg, nowMs = 0L)
+
+        // Turn RIGHT by +40 deg -> wrapped raw yaw = -150 deg (relative = +40 deg)
+        val enterRight = detector.onPoseSample(0f, -150f, 1.0f, cfg, nowMs = 100L)
+        assertEquals(40f, enterRight.relativeYawDeg ?: 0f, 0.1f)
+        assertEquals(LookDownPhase.PENDING_CLEAR, enterRight.phase)
+
+        // After 500ms -> clears with LOOK_AWAY
+        val clearedRight = detector.onPoseSample(0f, -150f, 1.0f, cfg, nowMs = 620L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, clearedRight.phase)
+        assertEquals(ClearTrigger.LOOK_AWAY, clearedRight.clearTrigger)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY), clearedRight.action)
+
+        // Hold sideways for 60 seconds -> MUST STAY cleared (no auto-recenter)!
+        val longHold = detector.onPoseSample(0f, -150f, 0f, cfg, nowMs = 60_620L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, longHold.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, longHold.action)
+
+        // Turn back inside ±18 deg (raw +175 -> relative +5 deg) and hold 350ms -> restores!
+        detector.onPoseSample(0f, 175f, 0f, cfg, nowMs = 61_000L)
+        val restored = detector.onPoseSample(0f, 175f, 0f, cfg, nowMs = 61_400L)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, restored.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(1.0f), restored.action)
+
+        // Turn LEFT by -38 deg (raw +132 -> relative -38 deg) -> clears again!
+        detector.onPoseSample(0f, 132f, 1.0f, cfg, nowMs = 62_000L)
+        val clearedLeft = detector.onPoseSample(0f, 132f, 1.0f, cfg, nowMs = 62_550L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, clearedLeft.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY), clearedLeft.action)
+    }
+
+    @Test
+    fun combinedLookDownAndLookAway_staysClearedUntilBothReturnSafe() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(lookAwayEnabled = true)
+
+        detector.onPoseSample(0f, 0f, 0.75f, cfg, nowMs = 0L)
+        // Look both down (-40) and right (+42)
+        detector.onPoseSample(-40f, 42f, 0.75f, cfg, nowMs = 100L)
+        val cleared = detector.onPoseSample(-40f, 42f, 0.75f, cfg, nowMs = 700L)
+        assertEquals(ClearTrigger.BOTH, cleared.clearTrigger)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(0.75f, ClearTrigger.BOTH), cleared.action)
+
+        // Lift head straight UP (0 pitch) while still looking RIGHT (+42 yaw) -> MUST stay cleared!
+        val pitchOnlyUp = detector.onPoseSample(0f, 42f, 0f, cfg, nowMs = 1500L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, pitchOnlyUp.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, pitchOnlyUp.action)
+
+        // Now turn back to center (0 yaw) as well -> restores exact 0.75f after 350ms!
+        detector.onPoseSample(0f, 5f, 0f, cfg, nowMs = 1800L)
+        val restored = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 2200L)
+        assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(0.75f), restored.action)
+    }
+
+    @Test
+    fun disablingLookAwayWhileClearedByLookAway_restoresPreviousTintImmediately() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(lookAwayEnabled = true)
+
+        detector.onPoseSample(0f, 0f, 0.875f, cfg, nowMs = 0L)
+        detector.onPoseSample(0f, 45f, 0.875f, cfg, nowMs = 100L)
+        detector.onPoseSample(0f, 45f, 0.875f, cfg, nowMs = 650L)
+
+        val disabled = detector.onLookAwayDisabled()
+        assertEquals(LookDownPhase.NORMAL_VIEWING, disabled.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(0.875f), disabled.action)
     }
 
     @Test
     fun baselineCalibration_shiftsThresholdsAroundReclinedPosture() {
         val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
-        // User is reclined looking UP by +15 deg as their "straight ahead" baseline.
         val cfg = VitureElectrochromicConfig(
-            lookDownAngleDeg = -24f,
-            lookUpAngleDeg = -12f,
+            lookDownAngleDeg = -35f,
+            lookUpAngleDeg = -14f,
             lookDownDwellMs = 400,
             lookUpDwellMs = 250,
             baselinePitchOffsetDeg = 15f,
         )
 
-        // Raw elevation -10 deg is -25 deg relative to +15 deg baseline -> triggers clear!
         detector.onElevationSample(15f, 1.0f, cfg, nowMs = 0L)
-        val enter = detector.onElevationSample(-10f, 1.0f, cfg, nowMs = 100L)
+        val enter = detector.onElevationSample(-22f, 1.0f, cfg, nowMs = 100L)
         assertEquals(LookDownPhase.PENDING_CLEAR, enter.phase)
-        assertEquals(-25f, enter.relativeElevationDeg ?: 0f, 0.01f)
+        assertEquals(-37f, enter.relativeElevationDeg ?: 0f, 0.01f)
 
-        val cleared = detector.onElevationSample(-10f, 1.0f, cfg, nowMs = 550L)
-        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f), cleared.action)
+        val cleared = detector.onElevationSample(-22f, 1.0f, cfg, nowMs = 550L)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_DOWN), cleared.action)
 
-        // Raw elevation +5 deg is -10 deg relative to +15 deg baseline (>= -12 deg) -> restores!
         detector.onElevationSample(5f, 0f, cfg, nowMs = 700L)
         val restored = detector.onElevationSample(5f, 0f, cfg, nowMs = 1000L)
         assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(1.0f), restored.action)
-    }
-
-    @Test
-    fun manualOverrideWhileLookingDown_cancelsStaleRestoreAndWaitsForRearm() {
-        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
-        val cfg = VitureElectrochromicConfig(lookDownDwellMs = 300, lookUpDwellMs = 200)
-
-        detector.onElevationSample(0f, 1.0f, cfg, nowMs = 0L)
-        detector.onElevationSample(-35f, 1.0f, cfg, nowMs = 100L)
-        val cleared = detector.onElevationSample(-35f, 1.0f, cfg, nowMs = 450L)
-        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f), cleared.action)
-
-        // User manually enables tint (0.5f) while still looking down.
-        val manual = detector.onManualFilmChanged(0.5f)
-        assertNull(manual.savedVoltageBeforeClear)
-        assertEquals(LookDownPhase.NORMAL_VIEWING, manual.phase)
-
-        // Staying down should NOT immediately re-clear until user looks back up once.
-        val stillDown = detector.onElevationSample(-35f, 0.5f, cfg, nowMs = 1200L)
-        assertEquals(LookDownElectrochromicDetector.Action.None, stillDown.action)
-        assertEquals(LookDownPhase.NORMAL_VIEWING, stillDown.phase)
-
-        // Look back up to re-arm.
-        detector.onElevationSample(0f, 0.5f, cfg, nowMs = 1400L)
-        // Now looking down again triggers auto-clear normally, saving 0.5f.
-        detector.onElevationSample(-35f, 0.5f, cfg, nowMs = 1500L)
-        val recleared = detector.onElevationSample(-35f, 0.5f, cfg, nowMs = 1900L)
-        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(0.5f), recleared.action)
-    }
-
-    @Test
-    fun disablingAutoClearWhileCleared_restoresPreviousTintImmediately() {
-        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
-        val cfg = VitureElectrochromicConfig(lookDownDwellMs = 300, lookUpDwellMs = 200)
-
-        detector.onElevationSample(0f, 0.875f, cfg, nowMs = 0L)
-        detector.onElevationSample(-30f, 0.875f, cfg, nowMs = 100L)
-        detector.onElevationSample(-30f, 0.875f, cfg, nowMs = 450L)
-
-        val disabled = detector.onDisabled()
-        assertEquals(LookDownPhase.IDLE, disabled.phase)
-        assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(0.875f), disabled.action)
     }
 
     @Test
