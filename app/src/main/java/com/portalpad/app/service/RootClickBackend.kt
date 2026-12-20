@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.hardware.usb.UsbDevice
 import android.os.IBinder
 import android.util.Log
 import android.view.Surface
@@ -243,6 +244,9 @@ class RootClickBackend(private val context: Context) : BoundShellBackend {
 
     override fun virtualMouseScroll(displayId: Int, vScroll: Float, hScroll: Float): Boolean =
         svcCall { it.virtualMouseScroll(displayId, vScroll, hScroll) }
+
+    override fun grantUsbDevicePermission(device: UsbDevice, uid: Int): Boolean =
+        svcCall { it.grantUsbDevicePermission(device, uid) }
 
     // ─── helpers ────────────────────────────────────────────────────
     private inline fun <T> svcCall(default: T, block: (IShellService) -> T): T {

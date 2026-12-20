@@ -1,5 +1,6 @@
 package com.portalpad.app.service
 
+import android.hardware.usb.UsbDevice
 import android.os.ParcelFileDescriptor
 import android.view.Surface
 import kotlinx.coroutines.flow.StateFlow
@@ -199,6 +200,9 @@ interface BoundShellBackend {
     fun virtualMouseMove(displayId: Int, dx: Float, dy: Float): Boolean = false
     fun virtualMouseButton(displayId: Int, button: Int, down: Boolean): Boolean = false
     fun virtualMouseScroll(displayId: Int, vScroll: Float, hScroll: Float): Boolean = false
+
+    // ─── Silent USB device permission grant ──────────────────────────────
+    fun grantUsbDevicePermission(device: UsbDevice, uid: Int): Boolean = false
 
     companion object {
         const val DISPLAY_PREF_NO_DISPLAY = -1

@@ -232,6 +232,25 @@
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Translucent trampoline for VITURE USB plug-in so Android offers
+             the "Always open PortalPad Ultra" checkbox without pulling MainActivity
+             or Settings to the front. -->
+        <activity
+            android:name=".viture.VitureUsbAttachActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity="${applicationId}.vitureusb"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/viture_usb_device_filter" />
+        </activity>
+
         <!-- Phone-side app search + voice launcher (dock Search/Mic tiles). Runs
              on the phone for a reliable keyboard/mic; launches the chosen app on
              the external display. -->

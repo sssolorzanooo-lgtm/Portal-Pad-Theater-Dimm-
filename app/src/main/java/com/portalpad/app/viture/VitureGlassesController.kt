@@ -9,9 +9,11 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import com.portalpad.app.data.PreferencesRepository
+import com.portalpad.app.service.BoundShellBackend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,6 +39,7 @@ class VitureGlassesController(
     private val context: Context,
     private val prefs: PreferencesRepository,
     private val scope: CoroutineScope,
+    private val privilegedBackendProvider: () -> BoundShellBackend? = { null },
 ) {
     private val usbManager: UsbManager? =
         context.getSystemService(Context.USB_SERVICE) as? UsbManager
@@ -59,6 +62,9 @@ class VitureGlassesController(
     @Volatile private var lastSentFilmAtMs: Long = 0L
     @Volatile private var filmVoltageReadable: Boolean = false
     @Volatile private var filmVoltageConfirmed: Boolean = false
+    @Volatile private var silentGrantInFlight: Boolean = false
+    @Volatile private var pendingPopupAfterSilentGrant: Boolean = false
+    @Volatile private var connectingDeviceName: String? = null
     @Volatile private var started: Boolean = false
 
     private var pollJob: Job? = null
@@ -93,7 +99,7 @@ class VitureGlassesController(
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                     if (device != null && isSupportedViture(device)) {
                         Log.i(TAG, "VITURE USB attached: PID=0x${device.productId.toString(16)}")
-                        scanAndConnect(requestPermissionIfMissing = true)
+                        onUsbDeviceAttached(device)
                     }
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
@@ -178,31 +184,10 @@ class VitureGlassesController(
 
         if (mgr.hasPermission(device)) {
             connectToDevice(device)
+        } else if (privilegedBackendProvider()?.isReady == true) {
+            attemptSilentGrantThenConnect(device, requestPopupIfMissing = requestPermissionIfMissing)
         } else if (requestPermissionIfMissing) {
-            _state.update {
-                it.copy(
-                    connectionStatus = VitureConnectionStatus.REQUESTING_PERMISSION,
-                    productId = device.productId,
-                    marketName = resolveMarketName(device.productId),
-                    statusMessage = "Approve USB access to enable lens tint controls.",
-                )
-            }
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-            val permIntent = PendingIntent.getBroadcast(
-                context,
-                REQUEST_CODE_USB_PERMISSION,
-                Intent(ACTION_USB_PERMISSION).apply { setPackage(context.packageName) },
-                flags,
-            )
-            runCatching { mgr.requestPermission(device, permIntent) }.onFailure { err ->
-                Log.w(TAG, "USB requestPermission failed: ${err.message}")
-                _state.update {
-                    it.copy(
-                        connectionStatus = VitureConnectionStatus.ERROR,
-                        statusMessage = "Could not request USB permission.",
-                    )
-                }
-            }
+            requestUsbPermissionPopup(mgr, device)
         } else {
             _state.update {
                 it.copy(
@@ -210,6 +195,114 @@ class VitureGlassesController(
                     productId = device.productId,
                     marketName = resolveMarketName(device.productId),
                     statusMessage = "VITURE detected — tap Connect to allow USB control.",
+                )
+            }
+        }
+    }
+
+    /**
+     * Handles a VITURE plug-in delivered via [VitureUsbAttachActivity] or broadcast.
+     * Connects immediately when USB permission is already granted (e.g., via Android's
+     * "Always open" choice), or attempts a silent Shizuku/Root grant without stacking
+     * a duplicate permission dialog on top of the system USB attach prompt.
+     */
+    fun onUsbDeviceAttached(device: UsbDevice) {
+        if (!VitureSdkBridge.isAvailable || !isSupportedViture(device)) return
+        if (activeDevice?.deviceName == device.deviceName && _state.value.isConnected) return
+        val mgr = usbManager ?: return
+        if (mgr.hasPermission(device)) {
+            Log.i(TAG, "VITURE attached with permission granted: PID=0x${device.productId.toString(16)}")
+            connectToDevice(device)
+        } else {
+            attemptSilentGrantThenConnect(device, requestPopupIfMissing = false)
+        }
+    }
+
+    /** Retries silent USB grant/connection when Shizuku or Root finishes binding. */
+    fun onPrivilegedBackendReady() {
+        if (!started || !VitureSdkBridge.isAvailable) return
+        val mgr = usbManager ?: return
+        val device = mgr.deviceList.values.firstOrNull { isSupportedViture(it) } ?: return
+        if (activeDevice?.deviceName == device.deviceName && _state.value.isConnected) return
+        if (mgr.hasPermission(device)) {
+            connectToDevice(device)
+        } else {
+            attemptSilentGrantThenConnect(device, requestPopupIfMissing = false)
+        }
+    }
+
+    private fun attemptSilentGrantThenConnect(device: UsbDevice, requestPopupIfMissing: Boolean) {
+        if (requestPopupIfMissing) {
+            pendingPopupAfterSilentGrant = true
+        }
+        if (silentGrantInFlight) return
+        silentGrantInFlight = true
+        scope.launch(sdkDispatcher) {
+            try {
+                val mgr = usbManager ?: return@launch
+                if (mgr.hasPermission(device)) {
+                    pendingPopupAfterSilentGrant = false
+                    connectToDevice(device)
+                    return@launch
+                }
+                val backend = privilegedBackendProvider()
+                if (backend?.isReady == true) {
+                    val invoked = runCatching {
+                        backend.grantUsbDevicePermission(device, Process.myUid())
+                    }.getOrDefault(false)
+                    val hasNow = mgr.hasPermission(device)
+                    Log.i(
+                        TAG,
+                        "Silent USB grant invoked=$invoked hasPermission=$hasNow PID=0x${device.productId.toString(16)}",
+                    )
+                    if (hasNow) {
+                        pendingPopupAfterSilentGrant = false
+                        connectToDevice(device)
+                        return@launch
+                    }
+                }
+                val showPopup = pendingPopupAfterSilentGrant
+                pendingPopupAfterSilentGrant = false
+                if (showPopup) {
+                    requestUsbPermissionPopup(mgr, device)
+                } else {
+                    _state.update {
+                        it.copy(
+                            connectionStatus = VitureConnectionStatus.DISCONNECTED,
+                            productId = device.productId,
+                            marketName = resolveMarketName(device.productId),
+                            statusMessage = "VITURE detected — tap Connect to allow USB control.",
+                        )
+                    }
+                }
+            } finally {
+                silentGrantInFlight = false
+            }
+        }
+    }
+
+    private fun requestUsbPermissionPopup(mgr: UsbManager, device: UsbDevice) {
+        _state.update {
+            it.copy(
+                connectionStatus = VitureConnectionStatus.REQUESTING_PERMISSION,
+                productId = device.productId,
+                marketName = resolveMarketName(device.productId),
+                statusMessage = "Approve USB access to enable lens tint controls.",
+            )
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val permIntent = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_USB_PERMISSION,
+            Intent(ACTION_USB_PERMISSION).apply { setPackage(context.packageName) },
+            flags,
+        )
+        runCatching { mgr.requestPermission(device, permIntent) }.onFailure { err ->
+            Log.w(TAG, "USB requestPermission failed: ${err.message}")
+            _state.update {
+                it.copy(
+                    connectionStatus = VitureConnectionStatus.ERROR,
+                    statusMessage = "Could not request USB permission.",
                 )
             }
         }
@@ -314,6 +407,7 @@ class VitureGlassesController(
         filmVoltageReadable = false
         filmVoltageConfirmed = false
         val oldConn = activeConnection
+        connectingDeviceName = null
         activeDevice = null
         activeConnection = null
 
@@ -333,6 +427,12 @@ class VitureGlassesController(
 
     private fun connectToDevice(device: UsbDevice) {
         val mgr = usbManager ?: return
+        if (connectingDeviceName == device.deviceName ||
+            (activeDevice?.deviceName == device.deviceName && _state.value.isConnected)
+        ) {
+            return
+        }
+        connectingDeviceName = device.deviceName
         _state.update {
             it.copy(
                 connectionStatus = VitureConnectionStatus.CONNECTING,
@@ -343,44 +443,45 @@ class VitureGlassesController(
         }
 
         scope.launch(sdkDispatcher) {
-            pollJob?.cancel()
-            pollJob = null
-            VitureSdkBridge.close()
-            runCatching { activeConnection?.close() }
-            activeConnection = null
-            activeDevice = null
-            filmVoltageReadable = false
-            filmVoltageConfirmed = false
-            detector.reset()
+            try {
+                pollJob?.cancel()
+                pollJob = null
+                VitureSdkBridge.close()
+                runCatching { activeConnection?.close() }
+                activeConnection = null
+                activeDevice = null
+                filmVoltageReadable = false
+                filmVoltageConfirmed = false
+                detector.reset()
 
-            val conn = runCatching { mgr.openDevice(device) }.getOrNull()
-            if (conn == null) {
-                _state.update {
-                    it.copy(
-                        connectionStatus = VitureConnectionStatus.ERROR,
-                        statusMessage = "Could not open USB connection to glasses.",
-                    )
+                val conn = runCatching { mgr.openDevice(device) }.getOrNull()
+                if (conn == null) {
+                    _state.update {
+                        it.copy(
+                            connectionStatus = VitureConnectionStatus.ERROR,
+                            statusMessage = "Could not open USB connection to glasses.",
+                        )
+                    }
+                    return@launch
                 }
-                return@launch
-            }
 
-            val rc = VitureSdkBridge.open(device.productId, conn.fileDescriptor)
-            if (rc != 0) {
-                runCatching { conn.close() }
-                _state.update {
-                    it.copy(
-                        connectionStatus = VitureConnectionStatus.ERROR,
-                        statusMessage = "VITURE SDK init failed (code $rc).",
-                    )
+                val rc = VitureSdkBridge.open(device.productId, conn.fileDescriptor)
+                if (rc != 0) {
+                    runCatching { conn.close() }
+                    _state.update {
+                        it.copy(
+                            connectionStatus = VitureConnectionStatus.ERROR,
+                            statusMessage = "VITURE SDK init failed (code $rc).",
+                        )
+                    }
+                    return@launch
                 }
-                return@launch
-            }
 
-            activeDevice = device
-            activeConnection = conn
+                activeDevice = device
+                activeConnection = conn
 
-            val devType = VitureSdkBridge.getDeviceType()
-            val maxFilm = VitureSdkBridge.getMaxFilmLevel()
+                val devType = VitureSdkBridge.getDeviceType()
+                val maxFilm = VitureSdkBridge.getMaxFilmLevel()
             val reportedVoltage: Float? = if (maxFilm > 0) {
                 VitureSdkBridge.getCachedFilmVoltage().takeIf { it >= 0f }
                     ?: VitureSdkBridge.readFilmVoltage().takeIf { it >= 0f }
@@ -454,6 +555,11 @@ class VitureGlassesController(
             }
 
             startPollingLoop()
+            } finally {
+                if (connectingDeviceName == device.deviceName) {
+                    connectingDeviceName = null
+                }
+            }
         }
     }
 

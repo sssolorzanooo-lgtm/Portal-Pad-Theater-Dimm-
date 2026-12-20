@@ -3968,6 +3968,30 @@ class ShellUserService : IShellService.Stub {
         }
     }
 
+    override fun grantUsbDevicePermission(device: android.hardware.usb.UsbDevice, uid: Int): Boolean {
+        val id = Binder.clearCallingIdentity()
+        return try {
+            val sm = Class.forName("android.os.ServiceManager")
+            val binder = sm.getMethod("getService", String::class.java)
+                .invoke(null, "usb") as? IBinder ?: return false
+            val stub = Class.forName("android.hardware.usb.IUsbManager\$Stub")
+            val usbService = stub.getMethod("asInterface", IBinder::class.java)
+                .invoke(null, binder) ?: return false
+            usbService.javaClass.getMethod(
+                "grantDevicePermission",
+                android.hardware.usb.UsbDevice::class.java,
+                Int::class.javaPrimitiveType,
+            ).invoke(usbService, device, uid)
+            Log.i(TAG, "grantUsbDevicePermission ok for pid=0x${device.productId.toString(16)} uid=$uid")
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "grantUsbDevicePermission failed: ${t.message}")
+            false
+        } finally {
+            Binder.restoreCallingIdentity(id)
+        }
+    }
+
     companion object {
         private const val TAG = "ShellUserService"
 

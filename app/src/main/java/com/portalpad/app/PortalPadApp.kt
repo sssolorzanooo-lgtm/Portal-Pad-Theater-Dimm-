@@ -55,7 +55,7 @@ class PortalPadApp : Application() {
 
     /** VITURE USB glasses controller for live electrochromic tint & Look-Down Auto-Clear. */
     val vitureGlasses by lazy {
-        com.portalpad.app.viture.VitureGlassesController(this, prefs, appScope)
+        com.portalpad.app.viture.VitureGlassesController(this, prefs, appScope, { activeBoundBackend })
     }
 
     /**
@@ -1093,6 +1093,23 @@ class PortalPadApp : Application() {
                         runCatching { shizukuClickBackend.unbind() }
                         runCatching { rootClickBackend.unbind() }
                     }
+                }
+            }
+        }
+
+        // When Shizuku or Root finishes binding, retry a silent USB permission grant
+        // if VITURE glasses are already plugged in without permission.
+        appScope.launch {
+            shizukuClickBackend.readyFlow.collectLatest { ready ->
+                if (ready && currentAccessMode == AccessMode.SHIZUKU) {
+                    vitureGlasses.onPrivilegedBackendReady()
+                }
+            }
+        }
+        appScope.launch {
+            rootClickBackend.readyFlow.collectLatest { ready ->
+                if (ready && currentAccessMode == AccessMode.ROOT) {
+                    vitureGlasses.onPrivilegedBackendReady()
                 }
             }
         }

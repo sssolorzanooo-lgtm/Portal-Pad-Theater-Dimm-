@@ -11,6 +11,7 @@
 //      shell `am start --display N`
 package com.portalpad.app.service;
 
+import android.hardware.usb.UsbDevice;
 import android.view.Surface;
 import android.view.SurfaceControl;
 import android.os.ParcelFileDescriptor;
@@ -325,4 +326,7 @@ interface IShellService {
     boolean virtualMouseMove(int displayId, float dx, float dy);
     boolean virtualMouseButton(int displayId, int button, boolean down);
     boolean virtualMouseScroll(int displayId, float vScroll, float hScroll);
+
+    // ─── Silent USB device permission grant (Shizuku / Root) ─────────────
+    boolean grantUsbDevicePermission(in UsbDevice device, int uid);
 }
