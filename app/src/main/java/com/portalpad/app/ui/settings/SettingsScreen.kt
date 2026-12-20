@@ -202,16 +202,20 @@ fun SettingsScreen(
             showWidgetOverlayCustomization ||
             showStartSetup
         androidx.activity.compose.BackHandler(enabled = hasNestedSubPage) {
-            showDiagnostics = false
-            showWallpaperPicker = false
-            showFolderManager = false
-            showDockCustomization = false
-            showTopBarCustomization = false
-            showRightBarCustomization = false
-            showLeftBarCustomization = false
-            showFolderWindowCustomization = false
-            showWidgetOverlayCustomization = false
-            showStartSetup = false
+            if (showFolderManager && showDockCustomization) {
+                showFolderManager = false
+            } else {
+                showDiagnostics = false
+                showWallpaperPicker = false
+                showFolderManager = false
+                showDockCustomization = false
+                showTopBarCustomization = false
+                showRightBarCustomization = false
+                showLeftBarCustomization = false
+                showFolderWindowCustomization = false
+                showWidgetOverlayCustomization = false
+                showStartSetup = false
+            }
         }
         androidx.activity.compose.BackHandler(
             enabled = !hasNestedSubPage &&
@@ -399,7 +403,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "Home backdrop",
+                            "Home Wallpaper",
                             color = PhoneOnSurface,
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.titleLarge,
@@ -425,7 +429,11 @@ fun SettingsScreen(
                     FolderManagerPage(onBack = { showFolderManager = false })
                 }
             } else if (showDockCustomization) {
-                DockCustomizationPage(onBack = { showDockCustomization = false })
+                DockCustomizationPage(
+                    onPickDock = onPickDock,
+                    onOpenFolderManager = { showFolderManager = true },
+                    onBack = { showDockCustomization = false },
+                )
             } else if (showTopBarCustomization) {
                 TopBarCustomizationPage(onBack = { showTopBarCustomization = false })
             } else if (showRightBarCustomization) {
@@ -460,9 +468,7 @@ fun SettingsScreen(
                     scrollToTopSignal = scrollToTopTick,
                 )
                 2 -> WorkspaceTab(
-                    onPickDock,
                     onOpenWallpaperPicker = { showWallpaperPicker = true },
-                    onOpenFolderManager = { showFolderManager = true },
                     onOpenDockCustomization = { showDockCustomization = true },
                     onOpenTopBarCustomization = { showTopBarCustomization = true },
                     onOpenRightBarCustomization = { showRightBarCustomization = true },
@@ -5812,45 +5818,6 @@ private fun ButtonsTab(onPickHome: () -> Unit, onPickBack: () -> Unit, scrollToT
                 buttonColumn("Back button", backLabel, backEntry, onPickBack)
             }
         }
-        SectionCard(title = "Controls preview") {
-            Text(
-                "Test Touchpad, Air Mouse, Remote, and all menus, popups, and controls offline without glasses connected.",
-                color = PhoneOnSurfaceMuted,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = {
-                    app.phoneHomeExitCoordinator.markInternalNavigation()
-                    val previewIntent = android.content.Intent(ctx, TrackpadActivity::class.java)
-                        .putExtra(TrackpadActivity.EXTRA_PREVIEW_MODE, true)
-                    val opts = android.app.ActivityOptions.makeBasic().apply {
-                        runCatching { launchDisplayId = android.view.Display.DEFAULT_DISPLAY }
-                    }
-                    ctx.startActivity(previewIntent, opts.toBundle())
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PhonePrimary,
-                    contentColor = PhoneOnSurface,
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("controls_preview_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.TouchApp,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Preview Touchpad / Air Mouse / Remote",
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
         SectionCard(title = "Input devices") {
             val collapsible: @Composable (String, @Composable () -> Unit) -> Unit =
                 { title, content ->
@@ -6139,6 +6106,45 @@ private fun ButtonsTab(onPickHome: () -> Unit, onPickBack: () -> Unit, scrollToT
                         },
                     )
                 }
+            }
+        }
+        SectionCard(title = "Controls preview") {
+            Text(
+                "Test Touchpad, Air Mouse, Remote, and all menus, popups, and controls offline without glasses connected.",
+                color = PhoneOnSurfaceMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Spacer(Modifier.height(4.dp))
+            Button(
+                onClick = {
+                    app.phoneHomeExitCoordinator.markInternalNavigation()
+                    val previewIntent = android.content.Intent(ctx, TrackpadActivity::class.java)
+                        .putExtra(TrackpadActivity.EXTRA_PREVIEW_MODE, true)
+                    val opts = android.app.ActivityOptions.makeBasic().apply {
+                        runCatching { launchDisplayId = android.view.Display.DEFAULT_DISPLAY }
+                    }
+                    ctx.startActivity(previewIntent, opts.toBundle())
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PhonePrimary,
+                    contentColor = PhoneOnSurface,
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("controls_preview_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.TouchApp,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Preview",
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
         var showResetConfirm by remember { mutableStateOf(false) }
@@ -8986,9 +8992,7 @@ private fun SpeedSlider(
 
 @Composable
 private fun WorkspaceTab(
-    onPickDock: () -> Unit,
     onOpenWallpaperPicker: () -> Unit = {},
-    onOpenFolderManager: () -> Unit = {},
     onOpenDockCustomization: () -> Unit = {},
     onOpenTopBarCustomization: () -> Unit = {},
     onOpenRightBarCustomization: () -> Unit = {},
@@ -9003,8 +9007,6 @@ private fun WorkspaceTab(
     val dockCfg by prefs.dockConfig.collectAsState(initial = DockConfig())
     val topBarCfg by prefs.topBarConfig.collectAsState(initial = com.portalpad.app.data.TopBarConfig())
     val widgetOverlayCfg by prefs.widgetOverlayConfig.collectAsState(initial = com.portalpad.app.data.WidgetOverlayConfig())
-    val dockEnabled by prefs.bool(PreferencesRepository.Keys.DOCK_ENABLED, default = true)
-        .collectAsState(initial = true)
     val wallpaperCanvasUltrawide = remember {
         runCatching {
             val dm = app.getSystemService(android.hardware.display.DisplayManager::class.java)
@@ -9064,75 +9066,16 @@ private fun WorkspaceTab(
                 }
             }
         }
-        // Home backdrop — opens a separate picker page (kept off this page so it
-        // doesn't crowd the Workspace). Shows the current selection as a subtitle.
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .border(1.dp, PhoneSurfaceElevated, RoundedCornerShape(16.dp))
-                .clickable { onOpenWallpaperPicker() }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.Wallpaper, contentDescription = null, tint = PhoneAccent)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Home backdrop", color = PhoneOnSurface, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "External display wallpaper — ${currentWallpaper.label}",
-                    color = PhoneOnSurfaceMuted, style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Icon(Icons.Default.ChevronRight, contentDescription = "Open home backdrop picker", tint = PhoneOnSurfaceMuted)
-        }
-
-        SectionCard(title = "Dock") {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Show dock on external display",
-                    color = PhoneOnSurface,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                Switch(
-                    checked = dockEnabled,
-                    onCheckedChange = {
-                        scope.launch {
-                            prefs.setBool(PreferencesRepository.Keys.DOCK_ENABLED, it)
-                        }
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedTrackColor = PhonePrimary,
-                        checkedThumbColor = PhonePrimaryBright,
-                        uncheckedTrackColor = PhoneSurfaceElevated,
-                        uncheckedThumbColor = PhoneOnSurfaceDim,
-                    ),
-                )
-            }
-            HorizontalDivider(
-                color = PhonePrimaryDim.copy(alpha = 0.45f),
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
-            ActionRow(
-                label = "Manage dock apps (multi-select)",
-                value = "${dockCfg.items.size} items",
-                onClick = onPickDock,
+        CollapsibleCard(title = "External display appearance", defaultExpanded = true) {
+            Text(
+                "Customize the wallpaper, dock, top window bar, right and left side bars, folder windows, and widget overlay shown on the external display.",
+                color = PhoneOnSurfaceMuted, style = MaterialTheme.typography.bodySmall,
             )
             Spacer(Modifier.height(6.dp))
             ActionRow(
-                label = "Manage dock folders",
-                value = "${dockCfg.items.count { it is com.portalpad.app.data.DockItem.Folder }} folders",
-                onClick = onOpenFolderManager,
-            )
-        }
-        CollapsibleCard(title = "External display appearance", defaultExpanded = true) {
-            Text(
-                "Customize the look and behavior of the dock, the top window bar, the right and left side bars, folder windows, and the widget overlay shown on the external display.",
-                color = PhoneOnSurfaceMuted, style = MaterialTheme.typography.bodySmall,
+                label = "Home Wallpaper",
+                value = currentWallpaper.label,
+                onClick = onOpenWallpaperPicker,
             )
             Spacer(Modifier.height(6.dp))
             ActionRow(
@@ -9331,12 +9274,18 @@ private fun AudioSinkChip(
 
 /** Dock Customization sub-page: layout + style, with a pinned bottom Back. */
 @Composable
-private fun DockCustomizationPage(onBack: () -> Unit) {
+private fun DockCustomizationPage(
+    onPickDock: () -> Unit,
+    onOpenFolderManager: () -> Unit,
+    onBack: () -> Unit,
+) {
     val app = PortalPadApp.instance
     val prefs = app.prefs
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val dockCfg by prefs.dockConfig.collectAsState(initial = DockConfig())
+    val dockEnabled by prefs.bool(PreferencesRepository.Keys.DOCK_ENABLED, default = true)
+        .collectAsState(initial = true)
     val externalDisplayId by app.externalDisplayId.collectAsState()
 
     // Preview isolation: pin the dock visible on the external display while this page is
@@ -9376,6 +9325,48 @@ private fun DockCustomizationPage(onBack: () -> Unit) {
                         .padding(top = 4.dp, bottom = 72.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+            SectionCard(title = "Dock") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Show dock on external display",
+                        color = PhoneOnSurface,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = dockEnabled,
+                        onCheckedChange = {
+                            scope.launch {
+                                prefs.setBool(PreferencesRepository.Keys.DOCK_ENABLED, it)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = PhonePrimary,
+                            checkedThumbColor = PhonePrimaryBright,
+                            uncheckedTrackColor = PhoneSurfaceElevated,
+                            uncheckedThumbColor = PhoneOnSurfaceDim,
+                        ),
+                    )
+                }
+                HorizontalDivider(
+                    color = PhonePrimaryDim.copy(alpha = 0.45f),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                ActionRow(
+                    label = "Manage dock apps (multi-select)",
+                    value = "${dockCfg.items.size} items",
+                    onClick = onPickDock,
+                )
+                Spacer(Modifier.height(6.dp))
+                ActionRow(
+                    label = "Manage dock folders",
+                    value = "${dockCfg.items.count { it is com.portalpad.app.data.DockItem.Folder }} folders",
+                    onClick = onOpenFolderManager,
+                )
+            }
             SectionCard(title = "Visibility") {
                 Text(
                     if (dockCfg.autoHideAfterSec == 0) "Always visible" else "Auto-hide after: ${dockCfg.autoHideAfterSec}s",
@@ -10974,7 +10965,7 @@ private fun DisplayTab(
             }
         }
 
-        CollapsibleCard(title = "Display mode (beta)", defaultExpanded = false) {
+        CollapsibleCard(title = "Display Mode", defaultExpanded = false) {
             Text(
                 "How apps fill the external display.",
                 color = PhoneOnSurfaceDim,
@@ -11062,9 +11053,9 @@ private fun DisplayTab(
             )
         }
 
-        PerAppSizeSectionCard()
-
         VitureElectrochromicSectionCard()
+
+        PerAppSizeSectionCard()
 
         CollapsibleCard(title = "Audio output", defaultExpanded = false) {
             Text(
