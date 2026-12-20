@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  USB device filter for VITURE glasses (VID 0x35CA).
+  Covers One/Lite, Pro XR, Luma / Luma Pro, Luma Ultra, Beast, and Phantom Beast.
+-->
+<resources>
+    <!-- Viture One, Viture Lite -->
+    <usb-device vendor-id="0x35CA" product-id="0x1011" />
+    <usb-device vendor-id="0x35CA" product-id="0x1013" />
+    <usb-device vendor-id="0x35CA" product-id="0x1015" />
+    <usb-device vendor-id="0x35CA" product-id="0x1017" />
+    <usb-device vendor-id="0x35CA" product-id="0x101B" />
+    <!-- Viture Pro XR -->
+    <usb-device vendor-id="0x35CA" product-id="0x1019" />
+    <usb-device vendor-id="0x35CA" product-id="0x101D" />
+    <!-- Luma, Luma Pro -->
+    <usb-device vendor-id="0x35CA" product-id="0x1121" />
+    <usb-device vendor-id="0x35CA" product-id="0x1131" />
+    <usb-device vendor-id="0x35CA" product-id="0x1141" />
+    <usb-device vendor-id="0x35CA" product-id="0x1151" />
+    <!-- Luma Ultra (Carina) -->
+    <usb-device vendor-id="0x35CA" product-id="0x1101" />
+    <usb-device vendor-id="0x35CA" product-id="0x1104" />
+    <!-- Beast -->
+    <usb-device vendor-id="0x35CA" product-id="0x1201" />
+    <usb-device vendor-id="0x35CA" product-id="0x1211" />
+    <!-- Phantom Beast -->
+    <usb-device vendor-id="0x35CA" product-id="0x1221" />
+</resources>

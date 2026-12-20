@@ -1,0 +1,583 @@
+package com.portalpad.app.viture
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import com.portalpad.app.data.PreferencesRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+import kotlin.math.abs
+
+/**
+ * App-scoped controller managing VITURE USB connection, electrochromic lens tint
+ * control, and IMU-driven Look-Down Auto-Clear.
+ *
+ * Completely dormant when non-VITURE displays (XREAL, HDMI monitors, TVs) are used.
+ */
+class VitureGlassesController(
+    private val context: Context,
+    private val prefs: PreferencesRepository,
+    private val scope: CoroutineScope,
+) {
+    private val usbManager: UsbManager? =
+        context.getSystemService(Context.USB_SERVICE) as? UsbManager
+
+    // Dedicated single thread serializes all USB/SDK calls so open/close/setFilm/IMU never race.
+    private val sdkExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "VitureSdkThread").apply { isDaemon = true }
+    }
+    private val sdkDispatcher = sdkExecutor.asCoroutineDispatcher()
+
+    private val detector = LookDownElectrochromicDetector()
+    private val _state = MutableStateFlow(VitureRuntimeState(sdkAvailable = VitureSdkBridge.isAvailable))
+    val state: StateFlow<VitureRuntimeState> = _state.asStateFlow()
+
+    @Volatile private var currentConfig: VitureElectrochromicConfig = VitureElectrochromicConfig()
+    @Volatile private var activeDevice: UsbDevice? = null
+    @Volatile private var activeConnection: UsbDeviceConnection? = null
+    @Volatile private var lastObservedFilmSeq: Long = -1L
+    @Volatile private var lastSentFilmVoltage: Float = 0f
+    @Volatile private var lastSentFilmAtMs: Long = 0L
+    @Volatile private var started: Boolean = false
+
+    private var pollJob: Job? = null
+    private var configJob: Job? = null
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            when (intent.action) {
+                ACTION_USB_PERMISSION -> {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    if (device != null && isSupportedViture(device)) {
+                        if (granted) {
+                            connectToDevice(device)
+                        } else {
+                            _state.update {
+                                it.copy(
+                                    connectionStatus = VitureConnectionStatus.DISCONNECTED,
+                                    productId = device.productId,
+                                    marketName = resolveMarketName(device.productId),
+                                    statusMessage = "USB permission denied — tap Connect to retry.",
+                                )
+                            }
+                        }
+                    }
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    if (device != null && isSupportedViture(device)) {
+                        Log.i(TAG, "VITURE USB attached: PID=0x${device.productId.toString(16)}")
+                        scanAndConnect(requestPermissionIfMissing = true)
+                    }
+                }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    val cur = activeDevice
+                    if (device != null && cur != null && device.deviceName == cur.deviceName) {
+                        Log.i(TAG, "VITURE USB detached: PID=0x${device.productId.toString(16)}")
+                        disconnect("VITURE glasses disconnected")
+                    }
+                }
+            }
+        }
+    }
+
+    /** Registers USB receivers, starts observing preferences, and performs an initial device scan. */
+    fun start() {
+        if (started) return
+        started = true
+
+        val filter = IntentFilter().apply {
+            addAction(ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(usbReceiver, filter)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to register USB receiver: ${t.message}")
+        }
+
+        configJob = scope.launch {
+            prefs.vitureElectrochromicConfig.collectLatest { incoming ->
+                val sanitized = incoming.sanitized()
+                val prev = currentConfig
+                currentConfig = sanitized
+                if (prev.autoClearEnabled && !sanitized.autoClearEnabled) {
+                    handleAutoClearDisabled()
+                } else if (!prev.autoClearEnabled && sanitized.autoClearEnabled) {
+                    syncImuRunningState()
+                }
+            }
+        }
+
+        // Silent scan on launch (only auto-connect if permission was already granted).
+        scanAndConnect(requestPermissionIfMissing = false)
+    }
+
+    /** Scans connected USB devices for supported VITURE glasses. */
+    fun scanAndConnect(requestPermissionIfMissing: Boolean = true) {
+        if (!VitureSdkBridge.isAvailable) {
+            _state.update {
+                it.copy(
+                    sdkAvailable = false,
+                    connectionStatus = VitureConnectionStatus.DISCONNECTED,
+                    statusMessage = "VITURE SDK requires an arm64-v8a Android device.",
+                )
+            }
+            return
+        }
+        val mgr = usbManager ?: return
+        val device = mgr.deviceList.values.firstOrNull { isSupportedViture(it) }
+        if (device == null) {
+            if (activeDevice != null) {
+                disconnect()
+            } else {
+                _state.update {
+                    it.copy(
+                        connectionStatus = VitureConnectionStatus.DISCONNECTED,
+                        productId = null,
+                        marketName = null,
+                        statusMessage = null,
+                    )
+                }
+            }
+            return
+        }
+
+        // Already connected to this exact device.
+        if (activeDevice?.deviceName == device.deviceName && _state.value.isConnected) {
+            return
+        }
+
+        if (mgr.hasPermission(device)) {
+            connectToDevice(device)
+        } else if (requestPermissionIfMissing) {
+            _state.update {
+                it.copy(
+                    connectionStatus = VitureConnectionStatus.REQUESTING_PERMISSION,
+                    productId = device.productId,
+                    marketName = resolveMarketName(device.productId),
+                    statusMessage = "Approve USB access to enable lens tint controls.",
+                )
+            }
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val permIntent = PendingIntent.getBroadcast(
+                context,
+                REQUEST_CODE_USB_PERMISSION,
+                Intent(ACTION_USB_PERMISSION).apply { setPackage(context.packageName) },
+                flags,
+            )
+            runCatching { mgr.requestPermission(device, permIntent) }.onFailure { err ->
+                Log.w(TAG, "USB requestPermission failed: ${err.message}")
+                _state.update {
+                    it.copy(
+                        connectionStatus = VitureConnectionStatus.ERROR,
+                        statusMessage = "Could not request USB permission.",
+                    )
+                }
+            }
+        } else {
+            _state.update {
+                it.copy(
+                    connectionStatus = VitureConnectionStatus.DISCONNECTED,
+                    productId = device.productId,
+                    marketName = resolveMarketName(device.productId),
+                    statusMessage = "VITURE detected — tap Connect to allow USB control.",
+                )
+            }
+        }
+    }
+
+    /** Manually sets the electrochromic film voltage (`0.0f..1.0f`). */
+    fun setManualFilmVoltage(targetVoltage: Float) {
+        val current = _state.value
+        if (!current.supportsElectrochromic) return
+        val maxLevel = current.maxFilmLevel
+        val snapped = if (maxLevel > 0) {
+            val rounded = kotlin.math.round(targetVoltage.coerceIn(0f, 1f) * maxLevel).toInt().coerceIn(0, maxLevel)
+            (rounded.toFloat() / maxLevel.toFloat()).coerceIn(0f, 1f)
+        } else {
+            targetVoltage.coerceIn(0f, 1f)
+        }
+
+        val updated = detector.onManualFilmChanged(snapped)
+        lastSentFilmVoltage = snapped
+        lastSentFilmAtMs = SystemClock.elapsedRealtime()
+        _state.update {
+            it.copy(
+                filmVoltage = snapped,
+                savedVoltageBeforeClear = updated.savedVoltageBeforeClear,
+                lookDownPhase = updated.phase,
+                dwellProgress = updated.dwellProgress,
+            )
+        }
+
+        scope.launch(sdkDispatcher) {
+            val rc = VitureSdkBridge.setFilmVoltage(snapped)
+            if (rc != 0) {
+                Log.w(TAG, "Manual setFilmVoltage($snapped) failed rc=$rc")
+            }
+            lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
+        }
+    }
+
+    /** Saves the current smoothed raw elevation as the user's `0°` straight-ahead reference. */
+    fun calibrateStraightAhead() {
+        val raw = detector.lastSmoothedRawElevationDeg ?: return
+        val updated = currentConfig.copy(baselinePitchOffsetDeg = raw).sanitized()
+        currentConfig = updated
+        scope.launch { prefs.setVitureElectrochromicConfig(updated) }
+        _state.update {
+            it.copy(
+                relativeElevationDeg = 0f,
+                statusMessage = "Straight-ahead angle calibrated (${formatSignedDeg(raw)}).",
+            )
+        }
+    }
+
+    /** Resets baseline angle calibration back to `0°`. */
+    fun resetBaselineOffset() {
+        val updated = currentConfig.copy(baselinePitchOffsetDeg = 0f).sanitized()
+        currentConfig = updated
+        scope.launch { prefs.setVitureElectrochromicConfig(updated) }
+        _state.update {
+            it.copy(
+                relativeElevationDeg = detector.lastSmoothedRawElevationDeg,
+                statusMessage = "Angle calibration reset to 0°.",
+            )
+        }
+    }
+
+    fun updateConfig(transform: (VitureElectrochromicConfig) -> VitureElectrochromicConfig) {
+        val next = transform(currentConfig).sanitized()
+        val prev = currentConfig
+        currentConfig = next
+        scope.launch { prefs.setVitureElectrochromicConfig(next) }
+        if (prev.autoClearEnabled && !next.autoClearEnabled) {
+            handleAutoClearDisabled()
+        } else if (!prev.autoClearEnabled && next.autoClearEnabled) {
+            syncImuRunningState()
+        }
+    }
+
+    fun disconnect(message: String? = null) {
+        pollJob?.cancel()
+        pollJob = null
+        detector.reset()
+        lastObservedFilmSeq = -1L
+        val oldConn = activeConnection
+        activeDevice = null
+        activeConnection = null
+
+        _state.update {
+            VitureRuntimeState(
+                connectionStatus = VitureConnectionStatus.DISCONNECTED,
+                sdkAvailable = VitureSdkBridge.isAvailable,
+                statusMessage = message,
+            )
+        }
+
+        scope.launch(sdkDispatcher) {
+            VitureSdkBridge.close()
+            runCatching { oldConn?.close() }
+        }
+    }
+
+    private fun connectToDevice(device: UsbDevice) {
+        val mgr = usbManager ?: return
+        _state.update {
+            it.copy(
+                connectionStatus = VitureConnectionStatus.CONNECTING,
+                productId = device.productId,
+                marketName = resolveMarketName(device.productId),
+                statusMessage = "Connecting to ${resolveMarketName(device.productId)}…",
+            )
+        }
+
+        scope.launch(sdkDispatcher) {
+            pollJob?.cancel()
+            pollJob = null
+            VitureSdkBridge.close()
+            runCatching { activeConnection?.close() }
+            activeConnection = null
+            activeDevice = null
+            detector.reset()
+
+            val conn = runCatching { mgr.openDevice(device) }.getOrNull()
+            if (conn == null) {
+                _state.update {
+                    it.copy(
+                        connectionStatus = VitureConnectionStatus.ERROR,
+                        statusMessage = "Could not open USB connection to glasses.",
+                    )
+                }
+                return@launch
+            }
+
+            val rc = VitureSdkBridge.open(device.productId, conn.fileDescriptor)
+            if (rc != 0) {
+                runCatching { conn.close() }
+                _state.update {
+                    it.copy(
+                        connectionStatus = VitureConnectionStatus.ERROR,
+                        statusMessage = "VITURE SDK init failed (code $rc).",
+                    )
+                }
+                return@launch
+            }
+
+            activeDevice = device
+            activeConnection = conn
+
+            val devType = VitureSdkBridge.getDeviceType()
+            val maxFilm = VitureSdkBridge.getMaxFilmLevel()
+            val initVoltage = if (maxFilm > 0) {
+                VitureSdkBridge.getCachedFilmVoltage().takeIf { it >= 0f }
+                    ?: VitureSdkBridge.readFilmVoltage().coerceAtLeast(0f)
+            } else {
+                0f
+            }
+            lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
+            val marketName = resolveMarketName(device.productId)
+
+            if (maxFilm <= 0) {
+                _state.update {
+                    VitureRuntimeState(
+                        connectionStatus = VitureConnectionStatus.UNSUPPORTED_FILM,
+                        marketName = marketName,
+                        productId = device.productId,
+                        deviceType = devType,
+                        maxFilmLevel = 0,
+                        sdkAvailable = true,
+                        statusMessage = "$marketName does not support electrochromic film.",
+                    )
+                }
+                return@launch
+            }
+
+            var imuOpened = false
+            if (currentConfig.autoClearEnabled) {
+                imuOpened = VitureSdkBridge.openImu() == 0
+                if (!imuOpened) {
+                    Log.w(TAG, "openImu failed for $marketName (PID=0x${device.productId.toString(16)})")
+                }
+            }
+
+            _state.update {
+                VitureRuntimeState(
+                    connectionStatus = VitureConnectionStatus.CONNECTED,
+                    marketName = marketName,
+                    productId = device.productId,
+                    deviceType = devType,
+                    maxFilmLevel = maxFilm,
+                    filmVoltage = initVoltage.coerceIn(0f, 1f),
+                    lookDownPhase = if (currentConfig.autoClearEnabled && imuOpened) {
+                        LookDownPhase.NORMAL_VIEWING
+                    } else {
+                        LookDownPhase.IDLE
+                    },
+                    imuActive = imuOpened,
+                    sdkAvailable = true,
+                    statusMessage = if (!imuOpened && currentConfig.autoClearEnabled) {
+                        "Tint connected; head-tracking IMU unavailable in current glasses mode."
+                    } else {
+                        null
+                    },
+                )
+            }
+
+            startPollingLoop()
+        }
+    }
+
+    private fun handleAutoClearDisabled() {
+        val result = detector.onDisabled()
+        val restore = (result.action as? LookDownElectrochromicDetector.Action.RestoreFilm)?.targetVoltage
+        _state.update {
+            it.copy(
+                lookDownPhase = result.phase,
+                dwellProgress = 0f,
+                savedVoltageBeforeClear = null,
+                filmVoltage = restore ?: it.filmVoltage,
+            )
+        }
+        scope.launch(sdkDispatcher) {
+            if (restore != null && _state.value.supportsElectrochromic) {
+                lastSentFilmVoltage = restore
+                lastSentFilmAtMs = SystemClock.elapsedRealtime()
+                VitureSdkBridge.setFilmVoltage(restore)
+                lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
+            }
+            if (activeDevice != null) {
+                VitureSdkBridge.closeImu()
+            }
+            _state.update { it.copy(imuActive = false) }
+        }
+    }
+
+    private fun syncImuRunningState() {
+        if (!_state.value.supportsElectrochromic) return
+        scope.launch(sdkDispatcher) {
+            if (currentConfig.autoClearEnabled && !_state.value.imuActive) {
+                val ok = VitureSdkBridge.openImu() == 0
+                _state.update {
+                    it.copy(
+                        imuActive = ok,
+                        lookDownPhase = if (ok) LookDownPhase.NORMAL_VIEWING else LookDownPhase.IDLE,
+                        statusMessage = if (!ok) {
+                            "Tint connected; head-tracking IMU unavailable in current glasses mode."
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startPollingLoop() {
+        pollJob?.cancel()
+        pollJob = scope.launch(sdkDispatcher) {
+            var lastPoseSeq = -1f
+            while (isActive && activeDevice != null) {
+                // 1) Sync hardware temple-button tint changes reported via GlassStateCallback.
+                val filmSeq = VitureSdkBridge.getFilmSequence()
+                if (filmSeq != lastObservedFilmSeq) {
+                    lastObservedFilmSeq = filmSeq
+                    val cached = VitureSdkBridge.getCachedFilmVoltage()
+                    val now = SystemClock.elapsedRealtime()
+                    val echoOfOwnWrite = (now - lastSentFilmAtMs) < 350L &&
+                        abs(cached - lastSentFilmVoltage) < 0.04f
+                    if (cached >= 0f && !echoOfOwnWrite) {
+                        val manual = detector.onManualFilmChanged(cached)
+                        _state.update {
+                            it.copy(
+                                filmVoltage = cached.coerceIn(0f, 1f),
+                                savedVoltageBeforeClear = manual.savedVoltageBeforeClear,
+                                lookDownPhase = manual.phase,
+                                dwellProgress = manual.dwellProgress,
+                            )
+                        }
+                    }
+                }
+
+                // 2) Feed head-pose elevation into Look-Down Auto-Clear state machine.
+                if (currentConfig.autoClearEnabled && _state.value.imuActive) {
+                    val snap = VitureSdkBridge.getPoseSnapshot()
+                    if (snap != null && snap.size >= 9) {
+                        val seq = snap[8]
+                        val devType = snap[7].toInt()
+                        if (seq != lastPoseSeq) {
+                            lastPoseSeq = seq
+                            val rawElev = LookDownElectrochromicDetector.normalizeElevationDeg(snap, devType)
+                            val now = SystemClock.elapsedRealtime()
+                            val res = detector.onElevationSample(
+                                rawElevationDeg = rawElev,
+                                currentFilmVoltage = _state.value.filmVoltage,
+                                config = currentConfig,
+                                nowMs = now,
+                            )
+                            var newVoltage = _state.value.filmVoltage
+                            when (val act = res.action) {
+                                is LookDownElectrochromicDetector.Action.ClearFilm -> {
+                                    lastSentFilmVoltage = 0f
+                                    lastSentFilmAtMs = now
+                                    if (VitureSdkBridge.setFilmVoltage(0f) == 0) {
+                                        newVoltage = 0f
+                                    }
+                                    lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
+                                }
+                                is LookDownElectrochromicDetector.Action.RestoreFilm -> {
+                                    lastSentFilmVoltage = act.targetVoltage
+                                    lastSentFilmAtMs = now
+                                    if (VitureSdkBridge.setFilmVoltage(act.targetVoltage) == 0) {
+                                        newVoltage = act.targetVoltage
+                                    }
+                                    lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
+                                }
+                                LookDownElectrochromicDetector.Action.None -> Unit
+                            }
+                            _state.update {
+                                it.copy(
+                                    filmVoltage = newVoltage,
+                                    smoothedRawElevationDeg = res.smoothedRawElevationDeg,
+                                    relativeElevationDeg = res.relativeElevationDeg,
+                                    lookDownPhase = res.phase,
+                                    dwellProgress = res.dwellProgress,
+                                    savedVoltageBeforeClear = res.savedVoltageBeforeClear,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                delay(POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun isSupportedViture(device: UsbDevice): Boolean {
+        if (VitureModels.isVitureDevice(device.vendorId, device.productId)) return true
+        return device.vendorId == VitureModels.VITURE_VENDOR_ID &&
+            VitureSdkBridge.isProductIdValid(device.productId)
+    }
+
+    private fun resolveMarketName(productId: Int): String {
+        val sdkName = VitureSdkBridge.getMarketName(productId).trim()
+        return sdkName.ifEmpty { VitureModels.fallbackDisplayName(productId) }
+    }
+
+    private fun formatSignedDeg(value: Float): String {
+        val rounded = kotlin.math.round(value).toInt()
+        return if (rounded > 0) "+${rounded}°" else "${rounded}°"
+    }
+
+    fun release() {
+        configJob?.cancel()
+        pollJob?.cancel()
+        if (started) {
+            started = false
+            try {
+                context.unregisterReceiver(usbReceiver)
+            } catch (_: Throwable) {
+            }
+        }
+        disconnect()
+    }
+
+    companion object {
+        private const val TAG = "VitureGlassesCtrl"
+        private const val ACTION_USB_PERMISSION = "com.portalpad.app.viture.USB_PERMISSION"
+        private const val REQUEST_CODE_USB_PERMISSION = 0x5649
+        private const val POLL_INTERVAL_MS = 50L
+    }
+}
