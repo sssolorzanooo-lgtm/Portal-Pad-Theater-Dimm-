@@ -328,5 +328,5 @@ interface IShellService {
     boolean virtualMouseScroll(int displayId, float vScroll, float hScroll);
 
     // ─── Silent USB device permission grant (Shizuku / Root) ─────────────
-    boolean grantUsbDevicePermission(in UsbDevice device, int uid);
+    boolean grantUsbDevicePermission(in UsbDevice device, int uid, String packageName, int userId);
 }

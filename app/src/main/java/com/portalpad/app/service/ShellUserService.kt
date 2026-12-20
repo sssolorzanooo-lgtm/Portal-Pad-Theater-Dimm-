@@ -3968,7 +3968,12 @@ class ShellUserService : IShellService.Stub {
         }
     }
 
-    override fun grantUsbDevicePermission(device: android.hardware.usb.UsbDevice, uid: Int): Boolean {
+    override fun grantUsbDevicePermission(
+        device: android.hardware.usb.UsbDevice,
+        uid: Int,
+        packageName: String,
+        userId: Int,
+    ): Boolean {
         val id = Binder.clearCallingIdentity()
         return try {
             val sm = Class.forName("android.os.ServiceManager")
@@ -3977,13 +3982,51 @@ class ShellUserService : IShellService.Stub {
             val stub = Class.forName("android.hardware.usb.IUsbManager\$Stub")
             val usbService = stub.getMethod("asInterface", IBinder::class.java)
                 .invoke(null, binder) ?: return false
-            usbService.javaClass.getMethod(
-                "grantDevicePermission",
-                android.hardware.usb.UsbDevice::class.java,
-                Int::class.javaPrimitiveType,
-            ).invoke(usbService, device, uid)
-            Log.i(TAG, "grantUsbDevicePermission ok for pid=0x${device.productId.toString(16)} uid=$uid")
-            true
+
+            var runtimeGranted = false
+            runCatching {
+                usbService.javaClass.getMethod(
+                    "grantDevicePermission",
+                    android.hardware.usb.UsbDevice::class.java,
+                    Int::class.javaPrimitiveType,
+                ).invoke(usbService, device, uid)
+                runtimeGranted = true
+            }.onFailure { err ->
+                Log.w(TAG, "grantDevicePermission failed: ${err.message}")
+            }
+
+            var defaultSaved = false
+            if (packageName.isNotBlank()) {
+                runCatching {
+                    val m3 = usbService.javaClass.getMethod(
+                        "setDevicePackage",
+                        android.hardware.usb.UsbDevice::class.java,
+                        String::class.java,
+                        Int::class.javaPrimitiveType,
+                    )
+                    m3.invoke(usbService, device, packageName, userId)
+                    defaultSaved = true
+                }.recoverCatching { err ->
+                    if (err is NoSuchMethodException) {
+                        usbService.javaClass.getMethod(
+                            "setDevicePackage",
+                            android.hardware.usb.UsbDevice::class.java,
+                            String::class.java,
+                        ).invoke(usbService, device, packageName)
+                        defaultSaved = true
+                    } else {
+                        throw err
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "setDevicePackage failed (non-fatal): ${err.message}")
+                }
+            }
+
+            Log.i(
+                TAG,
+                "grantUsbDevicePermission pid=0x${device.productId.toString(16)} uid=$uid user=$userId runtimeGranted=$runtimeGranted defaultSaved=$defaultSaved",
+            )
+            runtimeGranted
         } catch (t: Throwable) {
             Log.w(TAG, "grantUsbDevicePermission failed: ${t.message}")
             false

@@ -202,7 +202,7 @@ interface BoundShellBackend {
     fun virtualMouseScroll(displayId: Int, vScroll: Float, hScroll: Float): Boolean = false
 
     // ─── Silent USB device permission grant ──────────────────────────────
-    fun grantUsbDevicePermission(device: UsbDevice, uid: Int): Boolean = false
+    fun grantUsbDevicePermission(device: UsbDevice, uid: Int, packageName: String, userId: Int): Boolean = false
 
     companion object {
         const val DISPLAY_PREF_NO_DISPLAY = -1

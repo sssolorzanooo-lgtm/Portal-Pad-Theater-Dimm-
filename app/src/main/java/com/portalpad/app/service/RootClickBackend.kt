@@ -245,8 +245,8 @@ class RootClickBackend(private val context: Context) : BoundShellBackend {
     override fun virtualMouseScroll(displayId: Int, vScroll: Float, hScroll: Float): Boolean =
         svcCall { it.virtualMouseScroll(displayId, vScroll, hScroll) }
 
-    override fun grantUsbDevicePermission(device: UsbDevice, uid: Int): Boolean =
-        svcCall { it.grantUsbDevicePermission(device, uid) }
+    override fun grantUsbDevicePermission(device: UsbDevice, uid: Int, packageName: String, userId: Int): Boolean =
+        svcCall { it.grantUsbDevicePermission(device, uid, packageName, userId) }
 
     // ─── helpers ────────────────────────────────────────────────────
     private inline fun <T> svcCall(default: T, block: (IShellService) -> T): T {

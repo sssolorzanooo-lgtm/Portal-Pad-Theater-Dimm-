@@ -55,7 +55,13 @@ class PortalPadApp : Application() {
 
     /** VITURE USB glasses controller for live electrochromic tint & Look-Down Auto-Clear. */
     val vitureGlasses by lazy {
-        com.portalpad.app.viture.VitureGlassesController(this, prefs, appScope, { activeBoundBackend })
+        com.portalpad.app.viture.VitureGlassesController(
+            context = this,
+            prefs = prefs,
+            scope = appScope,
+            privilegedBackendProvider = { activeBoundBackend },
+            privilegedModeActiveProvider = { currentAccessMode != AccessMode.NONE },
+        )
     }
 
     /**
@@ -1055,6 +1061,37 @@ class PortalPadApp : Application() {
         }
     }
 
+    /**
+     * Disables the instant USB_DEVICE_ATTACHED trampoline while Shizuku or Root mode
+     * is selected so Android does not show its plug-in dialog before the privileged
+     * helper gets a chance to silently grant USB access. Re-enables it in NONE mode
+     * so standard users keep Android's "Always open PortalPad Ultra" prompt.
+     */
+    private fun syncVitureUsbAttachComponent(mode: AccessMode) {
+        val component = android.content.ComponentName(
+            this,
+            com.portalpad.app.viture.VitureUsbAttachActivity::class.java,
+        )
+        val desired = when (mode) {
+            AccessMode.SHIZUKU, AccessMode.ROOT ->
+                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            AccessMode.NONE ->
+                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        }
+        runCatching {
+            val current = packageManager.getComponentEnabledSetting(component)
+            if (current != desired) {
+                packageManager.setComponentEnabledSetting(
+                    component,
+                    desired,
+                    android.content.pm.PackageManager.DONT_KILL_APP,
+                )
+            }
+        }.onFailure { err ->
+            android.util.Log.w("PortalPadApp", "Failed to toggle VitureUsbAttachActivity: ${err.message}")
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -1070,6 +1107,7 @@ class PortalPadApp : Application() {
         appScope.launch {
             prefs.accessMode.collectLatest { mode ->
                 currentAccessMode = mode
+                syncVitureUsbAttachComponent(mode)
                 // Access sources are mutually exclusive — when one is selected,
                 // tear down the other's bound service so it isn't left running
                 // in the background fighting for the same trusted VD.

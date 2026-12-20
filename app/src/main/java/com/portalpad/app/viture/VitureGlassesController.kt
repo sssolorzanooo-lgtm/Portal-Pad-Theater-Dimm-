@@ -40,6 +40,7 @@ class VitureGlassesController(
     private val prefs: PreferencesRepository,
     private val scope: CoroutineScope,
     private val privilegedBackendProvider: () -> BoundShellBackend? = { null },
+    private val privilegedModeActiveProvider: () -> Boolean = { false },
 ) {
     private val usbManager: UsbManager? =
         context.getSystemService(Context.USB_SERVICE) as? UsbManager
@@ -64,11 +65,14 @@ class VitureGlassesController(
     @Volatile private var filmVoltageConfirmed: Boolean = false
     @Volatile private var silentGrantInFlight: Boolean = false
     @Volatile private var pendingPopupAfterSilentGrant: Boolean = false
+    @Volatile private var pendingFallbackDeviceName: String? = null
+    @Volatile private var permissionPromptInFlightFor: String? = null
     @Volatile private var connectingDeviceName: String? = null
     @Volatile private var started: Boolean = false
 
     private var pollJob: Job? = null
     private var configJob: Job? = null
+    private var silentGrantTimeoutJob: Job? = null
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -82,6 +86,10 @@ class VitureGlassesController(
                 ACTION_USB_PERMISSION -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     if (device != null && isSupportedViture(device)) {
+                        if (permissionPromptInFlightFor == device.deviceName) {
+                            permissionPromptInFlightFor = null
+                        }
+                        cancelGraceFallbackTimer()
                         if (granted) {
                             connectToDevice(device)
                         } else {
@@ -103,6 +111,14 @@ class VitureGlassesController(
                     }
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    if (device != null) {
+                        if (permissionPromptInFlightFor == device.deviceName) {
+                            permissionPromptInFlightFor = null
+                        }
+                        if (pendingFallbackDeviceName == device.deviceName) {
+                            cancelGraceFallbackTimer()
+                        }
+                    }
                     val cur = activeDevice
                     if (device != null && cur != null && device.deviceName == cur.deviceName) {
                         Log.i(TAG, "VITURE USB detached: PID=0x${device.productId.toString(16)}")
@@ -183,9 +199,13 @@ class VitureGlassesController(
         }
 
         if (mgr.hasPermission(device)) {
+            cancelGraceFallbackTimer()
             connectToDevice(device)
         } else if (privilegedBackendProvider()?.isReady == true) {
+            cancelGraceFallbackTimer()
             attemptSilentGrantThenConnect(device, requestPopupIfMissing = requestPermissionIfMissing)
+        } else if (privilegedModeActiveProvider() && requestPermissionIfMissing) {
+            scheduleGraceFallbackTimer(device)
         } else if (requestPermissionIfMissing) {
             requestUsbPermissionPopup(mgr, device)
         } else {
@@ -201,20 +221,41 @@ class VitureGlassesController(
     }
 
     /**
-     * Handles a VITURE plug-in delivered via [VitureUsbAttachActivity] or broadcast.
-     * Connects immediately when USB permission is already granted (e.g., via Android's
-     * "Always open" choice), or attempts a silent Shizuku/Root grant without stacking
-     * a duplicate permission dialog on top of the system USB attach prompt.
+     * Handles a VITURE plug-in delivered via [VitureUsbAttachActivity] or runtime broadcast.
+     *
+     * When Shizuku/Root mode is active, the instant OS attach handler is disabled so this
+     * path runs first: it tries the silent privileged grant (plus persistent default save),
+     * waits briefly if the helper is still binding, and automatically falls back to Android's
+     * USB permission prompt if silent grant cannot complete.
      */
     fun onUsbDeviceAttached(device: UsbDevice) {
         if (!VitureSdkBridge.isAvailable || !isSupportedViture(device)) return
-        if (activeDevice?.deviceName == device.deviceName && _state.value.isConnected) return
+        if (connectingDeviceName == device.deviceName ||
+            (activeDevice?.deviceName == device.deviceName && _state.value.isConnected)
+        ) {
+            return
+        }
         val mgr = usbManager ?: return
         if (mgr.hasPermission(device)) {
+            cancelGraceFallbackTimer()
             Log.i(TAG, "VITURE attached with permission granted: PID=0x${device.productId.toString(16)}")
             connectToDevice(device)
+        } else if (privilegedBackendProvider()?.isReady == true) {
+            cancelGraceFallbackTimer()
+            attemptSilentGrantThenConnect(device, requestPopupIfMissing = true)
+        } else if (privilegedModeActiveProvider()) {
+            scheduleGraceFallbackTimer(device)
         } else {
-            attemptSilentGrantThenConnect(device, requestPopupIfMissing = false)
+            // In standard (NONE) mode, Android's USB_DEVICE_ATTACHED handler owns the
+            // "Always open" prompt, so don't stack a duplicate dialog on top of it.
+            _state.update {
+                it.copy(
+                    connectionStatus = VitureConnectionStatus.DISCONNECTED,
+                    productId = device.productId,
+                    marketName = resolveMarketName(device.productId),
+                    statusMessage = "VITURE detected — tap Connect to allow USB control.",
+                )
+            }
         }
     }
 
@@ -223,12 +264,61 @@ class VitureGlassesController(
         if (!started || !VitureSdkBridge.isAvailable) return
         val mgr = usbManager ?: return
         val device = mgr.deviceList.values.firstOrNull { isSupportedViture(it) } ?: return
-        if (activeDevice?.deviceName == device.deviceName && _state.value.isConnected) return
+        if (connectingDeviceName == device.deviceName ||
+            (activeDevice?.deviceName == device.deviceName && _state.value.isConnected)
+        ) {
+            cancelGraceFallbackTimer()
+            return
+        }
+        val hadPendingAttachFallback = pendingFallbackDeviceName == device.deviceName
+        cancelGraceFallbackTimer()
         if (mgr.hasPermission(device)) {
             connectToDevice(device)
         } else {
-            attemptSilentGrantThenConnect(device, requestPopupIfMissing = false)
+            attemptSilentGrantThenConnect(
+                device = device,
+                requestPopupIfMissing = hadPendingAttachFallback,
+            )
         }
+    }
+
+    private fun scheduleGraceFallbackTimer(device: UsbDevice) {
+        if (pendingFallbackDeviceName == device.deviceName && silentGrantTimeoutJob?.isActive == true) {
+            return
+        }
+        cancelGraceFallbackTimer()
+        pendingFallbackDeviceName = device.deviceName
+        _state.update {
+            it.copy(
+                connectionStatus = VitureConnectionStatus.CONNECTING,
+                productId = device.productId,
+                marketName = resolveMarketName(device.productId),
+                statusMessage = "Waiting for Shizuku/Root to grant USB access…",
+            )
+        }
+        silentGrantTimeoutJob = scope.launch {
+            delay(SILENT_GRANT_GRACE_TIMEOUT_MS)
+            if (pendingFallbackDeviceName != device.deviceName) return@launch
+            pendingFallbackDeviceName = null
+            val mgr = usbManager ?: return@launch
+            val stillAttached = mgr.deviceList.values.any { it.deviceName == device.deviceName }
+            if (!stillAttached) return@launch
+            if (activeDevice?.deviceName == device.deviceName && _state.value.isConnected) return@launch
+            if (mgr.hasPermission(device)) {
+                connectToDevice(device)
+            } else if (privilegedBackendProvider()?.isReady == true) {
+                attemptSilentGrantThenConnect(device, requestPopupIfMissing = true)
+            } else {
+                Log.i(TAG, "Privileged backend not ready after grace window — showing USB permission prompt")
+                requestUsbPermissionPopup(mgr, device)
+            }
+        }
+    }
+
+    private fun cancelGraceFallbackTimer() {
+        silentGrantTimeoutJob?.cancel()
+        silentGrantTimeoutJob = null
+        pendingFallbackDeviceName = null
     }
 
     private fun attemptSilentGrantThenConnect(device: UsbDevice, requestPopupIfMissing: Boolean) {
@@ -247,16 +337,23 @@ class VitureGlassesController(
                 }
                 val backend = privilegedBackendProvider()
                 if (backend?.isReady == true) {
+                    val userId = currentUserId()
                     val invoked = runCatching {
-                        backend.grantUsbDevicePermission(device, Process.myUid())
+                        backend.grantUsbDevicePermission(
+                            device = device,
+                            uid = Process.myUid(),
+                            packageName = context.packageName,
+                            userId = userId,
+                        )
                     }.getOrDefault(false)
                     val hasNow = mgr.hasPermission(device)
                     Log.i(
                         TAG,
-                        "Silent USB grant invoked=$invoked hasPermission=$hasNow PID=0x${device.productId.toString(16)}",
+                        "Silent USB grant invoked=$invoked hasPermission=$hasNow user=$userId PID=0x${device.productId.toString(16)}",
                     )
                     if (hasNow) {
                         pendingPopupAfterSilentGrant = false
+                        permissionPromptInFlightFor = null
                         connectToDevice(device)
                         return@launch
                     }
@@ -282,6 +379,15 @@ class VitureGlassesController(
     }
 
     private fun requestUsbPermissionPopup(mgr: UsbManager, device: UsbDevice) {
+        if (mgr.hasPermission(device)) {
+            permissionPromptInFlightFor = null
+            connectToDevice(device)
+            return
+        }
+        if (permissionPromptInFlightFor == device.deviceName) {
+            return
+        }
+        permissionPromptInFlightFor = device.deviceName
         _state.update {
             it.copy(
                 connectionStatus = VitureConnectionStatus.REQUESTING_PERMISSION,
@@ -298,6 +404,7 @@ class VitureGlassesController(
             flags,
         )
         runCatching { mgr.requestPermission(device, permIntent) }.onFailure { err ->
+            permissionPromptInFlightFor = null
             Log.w(TAG, "USB requestPermission failed: ${err.message}")
             _state.update {
                 it.copy(
@@ -307,6 +414,8 @@ class VitureGlassesController(
             }
         }
     }
+
+    private fun currentUserId(): Int = Process.myUid() / PER_USER_RANGE
 
     /** Manually sets the electrochromic film voltage (`0.0f..1.0f`). */
     fun setManualFilmVoltage(targetVoltage: Float) {
@@ -400,6 +509,9 @@ class VitureGlassesController(
     }
 
     fun disconnect(message: String? = null) {
+        cancelGraceFallbackTimer()
+        permissionPromptInFlightFor = null
+        pendingPopupAfterSilentGrant = false
         pollJob?.cancel()
         pollJob = null
         detector.reset()
@@ -788,6 +900,7 @@ class VitureGlassesController(
     }
 
     fun release() {
+        cancelGraceFallbackTimer()
         configJob?.cancel()
         pollJob?.cancel()
         if (started) {
@@ -804,6 +917,8 @@ class VitureGlassesController(
         private const val TAG = "VitureGlassesCtrl"
         private const val ACTION_USB_PERMISSION = "com.portalpad.app.viture.USB_PERMISSION"
         private const val REQUEST_CODE_USB_PERMISSION = 0x5649
+        private const val PER_USER_RANGE = 100_000
+        private const val SILENT_GRANT_GRACE_TIMEOUT_MS = 2500L
         private const val POLL_INTERVAL_MS = 50L
         private const val OWN_WRITE_ECHO_WINDOW_MS = 1200L
         private const val FILM_READ_RETRY_MS = 1000L
