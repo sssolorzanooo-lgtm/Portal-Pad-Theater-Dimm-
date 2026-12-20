@@ -5,6 +5,7 @@ import com.portalpad.app.viture.LookDownElectrochromicDetector
 import com.portalpad.app.viture.LookDownPhase
 import com.portalpad.app.viture.VitureElectrochromicConfig
 import com.portalpad.app.viture.VitureModels
+import com.portalpad.app.viture.VitureRuntimeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -407,5 +408,55 @@ class VitureElectrochromicTest {
         val clearedAgain = detector.onPoseSample(0f, 85f, 1.0f, cfg, nowMs = 1650L)
         assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, clearedAgain.phase)
         assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY), clearedAgain.action)
+    }
+
+    @Test
+    fun startupDefault_assumesTintedOnMissingOrZero_andPreservesPositiveLevels() {
+        assertEquals(1.0f, VitureRuntimeState().filmVoltage, 0.001f)
+        assertEquals(1.0f, LookDownElectrochromicDetector.resolveInitialFilmVoltage(null), 0.001f)
+        assertEquals(1.0f, LookDownElectrochromicDetector.resolveInitialFilmVoltage(-1f), 0.001f)
+        assertEquals(1.0f, LookDownElectrochromicDetector.resolveInitialFilmVoltage(0f), 0.001f)
+        assertEquals(1.0f, LookDownElectrochromicDetector.resolveInitialFilmVoltage(Float.NaN), 0.001f)
+        assertEquals(0.625f, LookDownElectrochromicDetector.resolveInitialFilmVoltage(0.625f), 0.001f)
+        assertEquals(1.0f, LookDownElectrochromicDetector.resolveInitialFilmVoltage(1.0f), 0.001f)
+    }
+
+    @Test
+    fun startupAssumedTinted_armsBothLookDownAndLookAway_andLiveButtonOffStillPauses() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(lookAwayEnabled = true)
+
+        // Simulate connect where hardware reports stale 0% -> assume Tinted (1.0f).
+        val effectiveInitial = LookDownElectrochromicDetector.resolveInitialFilmVoltage(0f)
+        detector.initializeFilmState(effectiveInitial)
+        assertFalse(detector.isTintManuallyOff)
+
+        // Straight-ahead anchor.
+        detector.onPoseSample(0f, 0f, effectiveInitial, cfg, nowMs = 0L)
+
+        // Look-Down works immediately without tapping Tinted first.
+        detector.onPoseSample(-40f, 0f, effectiveInitial, cfg, nowMs = 100L)
+        val clearedDown = detector.onPoseSample(-40f, 0f, effectiveInitial, cfg, nowMs = 700L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, clearedDown.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_DOWN), clearedDown.action)
+
+        // Restore back to straight ahead.
+        detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 900L)
+        val restored = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1300L)
+        assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(1.0f), restored.action)
+
+        // Look-Away works immediately too.
+        detector.onPoseSample(0f, 45f, 1.0f, cfg, nowMs = 1500L)
+        val clearedAway = detector.onPoseSample(0f, 45f, 1.0f, cfg, nowMs = 2050L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, clearedAway.phase)
+
+        // Live glasses button turning tint OFF still pauses strictly until turned back ON.
+        val buttonOff = detector.onManualFilmChanged(0f)
+        assertTrue(buttonOff.tintManuallyOff)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, buttonOff.phase)
+
+        val ignoredWhileOff = detector.onPoseSample(-45f, 0f, 0f, cfg, nowMs = 3000L)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, ignoredWhileOff.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, ignoredWhileOff.action)
     }
 }

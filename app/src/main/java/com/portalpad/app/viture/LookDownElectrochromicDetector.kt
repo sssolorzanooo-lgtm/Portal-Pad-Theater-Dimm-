@@ -507,6 +507,16 @@ class LookDownElectrochromicDetector(
         const val DEFAULT_SMOOTHING_ALPHA = 0.28f
         const val CLEAR_EPSILON = 0.001f
 
+        /**
+         * Resolves startup film voltage on connect: preserves any valid positive hardware reading
+         * (e.g., `0.625f` on multi-level models) and defaults to `1.0f` (Tinted) when the startup
+         * read fails (`null`/negative) or reports a stale boot `0%`.
+         */
+        fun resolveInitialFilmVoltage(reportedVoltage: Float?): Float {
+            if (reportedVoltage == null || !reportedVoltage.isFinite()) return 1f
+            return if (reportedVoltage > CLEAR_EPSILON) reportedVoltage.coerceIn(0f, 1f) else 1f
+        }
+
         /** Wraps any angle in degrees into `(-180f, 180f]`. */
         fun wrapAngleDeg(angleDeg: Float): Float {
             var a = angleDeg % 360f

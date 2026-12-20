@@ -58,6 +58,7 @@ class VitureGlassesController(
     @Volatile private var lastSentFilmVoltage: Float = 0f
     @Volatile private var lastSentFilmAtMs: Long = 0L
     @Volatile private var filmVoltageReadable: Boolean = false
+    @Volatile private var filmVoltageConfirmed: Boolean = false
     @Volatile private var started: Boolean = false
 
     private var pollJob: Job? = null
@@ -228,6 +229,7 @@ class VitureGlassesController(
 
         val updated = detector.onManualFilmChanged(snapped)
         filmVoltageReadable = true
+        filmVoltageConfirmed = true
         lastSentFilmVoltage = snapped
         lastSentFilmAtMs = SystemClock.elapsedRealtime()
         _state.update {
@@ -310,6 +312,7 @@ class VitureGlassesController(
         detector.reset()
         lastObservedFilmSeq = -1L
         filmVoltageReadable = false
+        filmVoltageConfirmed = false
         val oldConn = activeConnection
         activeDevice = null
         activeConnection = null
@@ -347,6 +350,7 @@ class VitureGlassesController(
             activeConnection = null
             activeDevice = null
             filmVoltageReadable = false
+            filmVoltageConfirmed = false
             detector.reset()
 
             val conn = runCatching { mgr.openDevice(device) }.getOrNull()
@@ -377,12 +381,13 @@ class VitureGlassesController(
 
             val devType = VitureSdkBridge.getDeviceType()
             val maxFilm = VitureSdkBridge.getMaxFilmLevel()
-            val initVoltage: Float? = if (maxFilm > 0) {
+            val reportedVoltage: Float? = if (maxFilm > 0) {
                 VitureSdkBridge.getCachedFilmVoltage().takeIf { it >= 0f }
                     ?: VitureSdkBridge.readFilmVoltage().takeIf { it >= 0f }
             } else {
                 0f
             }
+            // Snapshot sequence AFTER initial read so only subsequent live hardware events count as manual toggles.
             lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
             val marketName = resolveMarketName(device.productId)
 
@@ -394,6 +399,7 @@ class VitureGlassesController(
                         productId = device.productId,
                         deviceType = devType,
                         maxFilmLevel = 0,
+                        filmVoltage = 0f,
                         sdkAvailable = true,
                         statusMessage = "$marketName does not support electrochromic film.",
                     )
@@ -401,14 +407,19 @@ class VitureGlassesController(
                 return@launch
             }
 
-            if (initVoltage != null) {
-                filmVoltageReadable = true
-                detector.initializeFilmState(initVoltage)
-            } else {
-                // Initial tint could not be read yet on reconnect — do not assume 0% manual off.
-                filmVoltageReadable = false
-                Log.w(TAG, "Initial film voltage unavailable on connect for $marketName; waiting for valid reading.")
+            val hasPositiveInitial = reportedVoltage != null &&
+                reportedVoltage > LookDownElectrochromicDetector.CLEAR_EPSILON
+            val effectiveVoltage = LookDownElectrochromicDetector.resolveInitialFilmVoltage(reportedVoltage)
+            filmVoltageReadable = true
+            filmVoltageConfirmed = hasPositiveInitial
+            detector.initializeFilmState(effectiveVoltage)
+            if (!hasPositiveInitial) {
+                Log.i(
+                    TAG,
+                    "Startup film read was $reportedVoltage for $marketName — assuming Tinted (1.0f) until a live change arrives.",
+                )
             }
+
             val anyEnabled = currentConfig.autoClearEnabled || currentConfig.lookAwayEnabled
             var imuOpened = false
             if (anyEnabled) {
@@ -425,7 +436,7 @@ class VitureGlassesController(
                     productId = device.productId,
                     deviceType = devType,
                     maxFilmLevel = maxFilm,
-                    filmVoltage = initVoltage?.coerceIn(0f, 1f) ?: 0f,
+                    filmVoltage = effectiveVoltage,
                     lookDownPhase = when {
                         detector.isTintManuallyOff -> LookDownPhase.PAUSED_TINT_OFF
                         anyEnabled && imuOpened -> LookDownPhase.NORMAL_VIEWING
@@ -536,33 +547,8 @@ class VitureGlassesController(
             while (isActive && activeDevice != null) {
                 val nowLoop = SystemClock.elapsedRealtime()
 
-                // 0) If initial film level was unreadable on reconnect, retry gently until known.
-                if (!filmVoltageReadable && _state.value.supportsElectrochromic &&
-                    (nowLoop - lastFilmReadRetryMs) >= FILM_READ_RETRY_MS
-                ) {
-                    lastFilmReadRetryMs = nowLoop
-                    val readBack = VitureSdkBridge.readFilmVoltage()
-                    if (readBack >= 0f) {
-                        filmVoltageReadable = true
-                        lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
-                        detector.initializeFilmState(readBack)
-                        _state.update {
-                            it.copy(
-                                filmVoltage = readBack.coerceIn(0f, 1f),
-                                tintManuallyOff = detector.isTintManuallyOff,
-                                lookDownPhase = if (detector.isTintManuallyOff) {
-                                    LookDownPhase.PAUSED_TINT_OFF
-                                } else if (it.imuActive && (currentConfig.autoClearEnabled || currentConfig.lookAwayEnabled)) {
-                                    LookDownPhase.NORMAL_VIEWING
-                                } else {
-                                    it.lookDownPhase
-                                },
-                            )
-                        }
-                    }
-                }
-
-                // 1) Sync hardware temple-button tint changes reported via GlassStateCallback.
+                // 1) Sync hardware temple-button tint changes reported via GlassStateCallback first
+                //    so a live button press is never swallowed by the startup retry poll below.
                 val filmSeq = VitureSdkBridge.getFilmSequence()
                 if (filmSeq != lastObservedFilmSeq) {
                     lastObservedFilmSeq = filmSeq
@@ -572,6 +558,7 @@ class VitureGlassesController(
                         abs(cached - lastSentFilmVoltage) < 0.04f
                     if (cached >= 0f && !echoOfOwnWrite) {
                         filmVoltageReadable = true
+                        filmVoltageConfirmed = true
                         val manual = detector.onManualFilmChanged(cached)
                         _state.update {
                             it.copy(
@@ -583,6 +570,26 @@ class VitureGlassesController(
                                 dwellProgress = manual.dwellProgress,
                             )
                         }
+                    }
+                }
+
+                // 2) If startup film level was unconfirmed (missing or stale 0%), sync only positive levels
+                //    (e.g., multi-level Beast returning 0.625f) so a stale 0% never pauses auto-clear.
+                if (!filmVoltageConfirmed && _state.value.supportsElectrochromic &&
+                    (nowLoop - lastFilmReadRetryMs) >= FILM_READ_RETRY_MS
+                ) {
+                    lastFilmReadRetryMs = nowLoop
+                    val readBack = VitureSdkBridge.readFilmVoltage()
+                    if (readBack > LookDownElectrochromicDetector.CLEAR_EPSILON) {
+                        filmVoltageConfirmed = true
+                        filmVoltageReadable = true
+                        lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
+                        if (!_state.value.isTemporarilyCleared && !detector.isTintManuallyOff) {
+                            _state.update { it.copy(filmVoltage = readBack.coerceIn(0f, 1f)) }
+                        }
+                    } else {
+                        // Keep sequence aligned with our own poll so a stale 0% isn't re-read as a button press.
+                        lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
                     }
                 }
 

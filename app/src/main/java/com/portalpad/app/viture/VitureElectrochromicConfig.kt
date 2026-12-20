@@ -173,7 +173,7 @@ data class VitureRuntimeState(
     val productId: Int? = null,
     val deviceType: Int = -1,
     val maxFilmLevel: Int = 0,
-    val filmVoltage: Float = 0f,
+    val filmVoltage: Float = 1f,
     val savedVoltageBeforeClear: Float? = null,
     val smoothedRawElevationDeg: Float? = null,
     val relativeElevationDeg: Float? = null,
