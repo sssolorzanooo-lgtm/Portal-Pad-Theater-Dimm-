@@ -1200,6 +1200,95 @@ class VitureElectrochromicTest {
         assertEquals(LookAwayDirection.NONE, restored.lookAwayDirection)
     }
 
+    @Test
+    fun steadyAutoCenter_defaultsAndClamping() {
+        val cfg = VitureElectrochromicConfig()
+        assertFalse(cfg.steadyAutoCenterEnabled)
+        assertFalse(cfg.steadyAutoCenterIncludePitchRoll)
+        assertEquals(25, cfg.steadyAutoCenterHoldSec)
+
+        assertEquals(10, cfg.copy(steadyAutoCenterHoldSec = 2).sanitized().steadyAutoCenterHoldSec)
+        assertEquals(45, cfg.copy(steadyAutoCenterHoldSec = 99).sanitized().steadyAutoCenterHoldSec)
+    }
+
+    @Test
+    fun steadyAutoCenter_yawOnly_nudgesSilentlyAfter25s_resetsOnMovementAndCleared() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = true,
+            lookAwayEnabled = true,
+            steadyAutoCenterEnabled = true,
+            steadyAutoCenterIncludePitchRoll = false,
+            steadyAutoCenterHoldSec = 25,
+        )
+
+        // Start centered at (pitch=0, yaw=0, roll=0)
+        detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 0L, rawRollDeg = 0f)
+
+        // Shift slightly to yaw=18°, pitch=-8° (still inside NORMAL_VIEWING)
+        val anchor = detector.onPoseSample(-8f, 18f, 0.8f, cfg, nowMs = 1_000L, rawRollDeg = 5f)
+        assertEquals(0f, anchor.steadyAutoCenterProgress, 0.01f)
+
+        // Halfway through (13.5s) -> progress ~0.5, yaw NOT recentered yet
+        val half = detector.onPoseSample(-8f, 19f, 0.8f, cfg, nowMs = 13_500L, rawRollDeg = 5f)
+        assertEquals(0.5f, half.steadyAutoCenterProgress, 0.02f)
+        assertEquals(0f, half.yawCenterOffsetDeg ?: -1f, 0.01f)
+
+        // Head turns > ±4° (to 25°) -> stillness timer resets to 0
+        val moved = detector.onPoseSample(-8f, 25f, 0.8f, cfg, nowMs = 14_000L, rawRollDeg = 5f)
+        assertEquals(0f, moved.steadyAutoCenterProgress, 0.01f)
+
+        // Hold steady at 25° for 25s (pitch=-8°, roll=5°) -> ONLY yaw recenters silently, action == None
+        val almostDone = detector.onPoseSample(-8f, 25f, 0.8f, cfg, nowMs = 38_000L, rawRollDeg = 5f)
+        assertEquals(24f / 25f, almostDone.steadyAutoCenterProgress, 0.02f)
+        val applied = detector.onPoseSample(-8f, 25f, 0.8f, cfg, nowMs = 39_000L, rawRollDeg = 5f)
+        assertEquals(LookDownElectrochromicDetector.Action.None, applied.action)
+        assertEquals(25f, applied.yawCenterOffsetDeg ?: -1f, 0.01f)
+        assertEquals(0f, applied.relativeYawDeg ?: -1f, 0.01f)
+        // Yaw-only mode leaves pitch & roll relative to saved 0° baseline
+        assertEquals(-8f, applied.relativeElevationDeg ?: 0f, 0.01f)
+        assertEquals(5f, applied.relativeRollDeg ?: 0f, 0.01f)
+        assertEquals(0f, applied.steadyAutoCenterProgress, 0.01f)
+
+        // Never advances while cleared (Look-Down)
+        detector.onPoseSample(-40f, 25f, 0.8f, cfg, nowMs = 40_000L, rawRollDeg = 5f)
+        detector.onPoseSample(-40f, 25f, 0.8f, cfg, nowMs = 40_700L, rawRollDeg = 5f)
+        val whileCleared = detector.onPoseSample(-40f, 25f, 0f, cfg, nowMs = 70_000L, rawRollDeg = 5f)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, whileCleared.phase)
+        assertEquals(0f, whileCleared.steadyAutoCenterProgress, 0.01f)
+    }
+
+    @Test
+    fun steadyAutoCenter_withPitchRoll_capsSessionShiftAt20Deg_andClearsOnDisable() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = true,
+            lookDownAngleDeg = -35f,
+            lookAwayEnabled = false,
+            steadyAutoCenterEnabled = true,
+            steadyAutoCenterIncludePitchRoll = true,
+            steadyAutoCenterHoldSec = 10,
+            baselinePitchOffsetDeg = 0f,
+            baselineRollOffsetDeg = 0f,
+        )
+
+        // Hold slightly reclined posture: pitch = -28°, roll = +12° (saved baseline = 0°)
+        detector.onPoseSample(-28f, 10f, 1.0f, cfg, nowMs = 0L, rawRollDeg = 12f)
+        val applied = detector.onPoseSample(-28f, 10f, 1.0f, cfg, nowMs = 10_000L, rawRollDeg = 12f)
+        assertEquals(LookDownElectrochromicDetector.Action.None, applied.action)
+        // Session pitch shift is capped at -20° (so -28° reads as -8° relative to session baseline -20°)
+        assertEquals(-8f, applied.relativeElevationDeg ?: 0f, 0.01f)
+        // Roll +12° is within ±20° cap, so relative roll becomes 0°
+        assertEquals(0f, applied.relativeRollDeg ?: -1f, 0.01f)
+        assertEquals(10f, applied.yawCenterOffsetDeg ?: -1f, 0.01f)
+
+        // Turning off pitch/roll adaptation restores saved 0° baseline immediately on next sample
+        detector.onSteadyAutoCenterConfigChanged(enabled = true, includePitchRoll = false)
+        val reverted = detector.onPoseSample(-28f, 10f, 1.0f, cfg.copy(steadyAutoCenterIncludePitchRoll = false), nowMs = 11_000L, rawRollDeg = 12f)
+        assertEquals(-28f, reverted.relativeElevationDeg ?: 0f, 0.01f)
+        assertEquals(12f, reverted.relativeRollDeg ?: 0f, 0.01f)
+    }
+
     private fun quatAxisAngle(ax: Double, ay: Double, az: Double, angleRad: Double): FloatArray {
         val half = angleRad / 2.0
         val s = sin(half)

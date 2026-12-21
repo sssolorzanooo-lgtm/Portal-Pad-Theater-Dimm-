@@ -51,6 +51,7 @@ class LookDownElectrochromicDetector(
         val savedVoltageBeforeClear: Float?,
         val action: Action,
         val lookAwayDirection: LookAwayDirection = LookAwayDirection.NONE,
+        val steadyAutoCenterProgress: Float = 0f,
     )
 
     private var smoothedRawDeg: Float? = null
@@ -60,6 +61,13 @@ class LookDownElectrochromicDetector(
     private var currentRelativeYawDeg: Float? = null
     private var smoothedRawRollDeg: Float? = null
     private var currentRelativeRollDeg: Float? = null
+    private var sessionPitchBaselineDeg: Float? = null
+    private var sessionRollBaselineDeg: Float? = null
+    private var steadyStartMs: Long? = null
+    private var steadyAnchorPitchDeg: Float? = null
+    private var steadyAnchorYawDeg: Float? = null
+    private var steadyAnchorRollDeg: Float? = null
+    private var steadyAutoCenterProgress: Float = 0f
 
     private var phase: LookDownPhase = LookDownPhase.IDLE
     private var clearTrigger: ClearTrigger = ClearTrigger.NONE
@@ -121,6 +129,7 @@ class LookDownElectrochromicDetector(
         rightTiltAwaitSecondUntilMs = null
         rearmPitchWhenSafe = false
         rearmYawWhenSafe = false
+        clearSessionBaselines()
     }
 
     /** Seeds initial manual tint-off state on connect without touching pose history. */
@@ -161,6 +170,23 @@ class LookDownElectrochromicDetector(
         currentRelativeYawDeg = null
         yawClearStartMs = null
         rearmYawWhenSafe = false
+        resetSteadyAutoCenter()
+    }
+
+    /** Clears in-memory session-only pitch/roll baselines and resets the stillness timer. */
+    fun clearSessionBaselines() {
+        sessionPitchBaselineDeg = null
+        sessionRollBaselineDeg = null
+        resetSteadyAutoCenter()
+    }
+
+    /** Resets stillness tracking when steady auto-center settings change, clearing session pitch/roll if disabled. */
+    fun onSteadyAutoCenterConfigChanged(enabled: Boolean, includePitchRoll: Boolean) {
+        resetSteadyAutoCenter()
+        if (!enabled || !includePitchRoll) {
+            sessionPitchBaselineDeg = null
+            sessionRollBaselineDeg = null
+        }
     }
 
     /**
@@ -187,6 +213,7 @@ class LookDownElectrochromicDetector(
         rearmYawWhenSafe = false
         lookUpArmed = true
         rightTiltArmed = true
+        clearSessionBaselines()
         calibrateYawCenterToCurrent()
         phase = LookDownPhase.NORMAL_VIEWING
 
@@ -553,7 +580,8 @@ class LookDownElectrochromicDetector(
             prevSmoothPitch + smoothingAlpha * (rawElevationDeg - prevSmoothPitch)
         }
         smoothedRawDeg = smoothPitch
-        val relPitch = smoothPitch - cfg.baselinePitchOffsetDeg
+        val effectivePitchBaseline = sessionPitchBaselineDeg ?: cfg.baselinePitchOffsetDeg
+        val relPitch = smoothPitch - effectivePitchBaseline
         currentRelativeDeg = relPitch
 
         // Smooth yaw (shortest-angle wrap-around across ±180°)
@@ -580,7 +608,8 @@ class LookDownElectrochromicDetector(
                 wrapAngleDeg(prevSmoothRoll + smoothingAlpha * delta)
             }
             smoothedRawRollDeg = smoothRoll
-            currentRelativeRollDeg = wrapAngleDeg(smoothRoll - cfg.baselineRollOffsetDeg)
+            val effectiveRollBaseline = sessionRollBaselineDeg ?: cfg.baselineRollOffsetDeg
+            currentRelativeRollDeg = wrapAngleDeg(smoothRoll - effectiveRollBaseline)
         }
 
         val relYaw = currentRelativeYawDeg ?: 0f
@@ -926,7 +955,103 @@ class LookDownElectrochromicDetector(
             }
         }
 
+        updateSteadyAutoCenter(cfg = cfg, nowMs = nowMs, action = action)
         return snapshot(action)
+    }
+
+    private fun updateSteadyAutoCenter(
+        cfg: VitureElectrochromicConfig,
+        nowMs: Long,
+        action: Action,
+    ) {
+        val eligible = cfg.steadyAutoCenterEnabled &&
+            phase == LookDownPhase.NORMAL_VIEWING &&
+            !tintManuallyOff &&
+            !lookUpParked &&
+            action == Action.None &&
+            pitchClearStartMs == null &&
+            yawClearStartMs == null &&
+            restoreStartMs == null &&
+            lookUpStartMs == null &&
+            rightTiltStartMs == null &&
+            lookUpAwaitSecondUntilMs == null &&
+            rightTiltAwaitSecondUntilMs == null
+        if (!eligible) {
+            resetSteadyAutoCenter()
+            return
+        }
+
+        val curPitch = smoothedRawDeg ?: run {
+            resetSteadyAutoCenter()
+            return
+        }
+        val curYaw = smoothedRawYawDeg
+        val curRoll = smoothedRawRollDeg
+        val anchorPitch = steadyAnchorPitchDeg
+        val anchorYaw = steadyAnchorYawDeg
+        val anchorRoll = steadyAnchorRollDeg
+        val startMs = steadyStartMs
+
+        val movedTooMuch = startMs == null ||
+            (curYaw != null && anchorYaw != null &&
+                abs(wrapAngleDeg(curYaw - anchorYaw)) > VitureElectrochromicConfig.STEADY_WINDOW_DEG) ||
+            (cfg.steadyAutoCenterIncludePitchRoll && (
+                (anchorPitch != null && abs(curPitch - anchorPitch) > VitureElectrochromicConfig.STEADY_WINDOW_DEG) ||
+                    (curRoll != null && anchorRoll != null &&
+                        abs(wrapAngleDeg(curRoll - anchorRoll)) > VitureElectrochromicConfig.STEADY_WINDOW_DEG)
+                ))
+
+        if (movedTooMuch) {
+            steadyAnchorPitchDeg = curPitch
+            steadyAnchorYawDeg = curYaw
+            steadyAnchorRollDeg = curRoll
+            steadyStartMs = nowMs
+            steadyAutoCenterProgress = 0f
+            return
+        }
+
+        val holdMs = cfg.steadyAutoCenterHoldSec.toLong() * 1000L
+        val elapsed = (nowMs - startMs).coerceAtLeast(0L)
+        steadyAutoCenterProgress = (elapsed.toFloat() / holdMs.toFloat()).coerceIn(0f, 1f)
+        if (elapsed >= holdMs) {
+            if (curYaw != null) {
+                yawCenterDeg = curYaw
+                currentRelativeYawDeg = 0f
+            }
+            if (cfg.steadyAutoCenterIncludePitchRoll) {
+                val maxShift = VitureElectrochromicConfig.STEADY_MAX_PITCH_ROLL_SHIFT_DEG
+                val pitchDelta = (curPitch - cfg.baselinePitchOffsetDeg).coerceIn(-maxShift, maxShift)
+                val newPitchBase = (cfg.baselinePitchOffsetDeg + pitchDelta).coerceIn(
+                    VitureElectrochromicConfig.MIN_BASELINE_DEG,
+                    VitureElectrochromicConfig.MAX_BASELINE_DEG,
+                )
+                sessionPitchBaselineDeg = newPitchBase
+                currentRelativeDeg = curPitch - newPitchBase
+                if (curRoll != null) {
+                    val rollDelta = wrapAngleDeg(curRoll - cfg.baselineRollOffsetDeg).coerceIn(-maxShift, maxShift)
+                    val newRollBase = wrapAngleDeg(cfg.baselineRollOffsetDeg + rollDelta).coerceIn(
+                        VitureElectrochromicConfig.MIN_BASELINE_DEG,
+                        VitureElectrochromicConfig.MAX_BASELINE_DEG,
+                    )
+                    sessionRollBaselineDeg = newRollBase
+                    currentRelativeRollDeg = wrapAngleDeg(curRoll - newRollBase)
+                }
+            }
+            // Start a fresh stillness window cleanly after nudging the baseline.
+            steadyAnchorPitchDeg = curPitch
+            steadyAnchorYawDeg = curYaw
+            steadyAnchorRollDeg = curRoll
+            steadyStartMs = nowMs
+            steadyAutoCenterProgress = 0f
+        }
+    }
+
+    private fun resetSteadyAutoCenter() {
+        steadyStartMs = null
+        steadyAnchorPitchDeg = null
+        steadyAnchorYawDeg = null
+        steadyAnchorRollDeg = null
+        steadyAutoCenterProgress = 0f
     }
 
     private fun isClearedPhase(p: LookDownPhase): Boolean =
@@ -980,6 +1105,7 @@ class LookDownElectrochromicDetector(
         savedVoltageBeforeClear = savedVoltage,
         action = action,
         lookAwayDirection = lookAwayDirection,
+        steadyAutoCenterProgress = steadyAutoCenterProgress,
     )
 
     companion object {

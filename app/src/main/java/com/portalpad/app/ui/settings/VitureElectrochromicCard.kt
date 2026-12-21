@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -259,6 +260,17 @@ internal fun VitureElectrochromicSectionCard(
                 app.injector.buzz(longPress = false)
                 controller.updateConfig { it.copy(wearAutoRecalibrateEnabled = enabled) }
             },
+            onSteadyAutoCenterToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(steadyAutoCenterEnabled = enabled) }
+            },
+            onSteadyAutoCenterIncludePitchRollToggle = { include ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(steadyAutoCenterIncludePitchRoll = include) }
+            },
+            onSteadyAutoCenterHoldSecChange = { sec ->
+                controller.updateConfig { it.copy(steadyAutoCenterHoldSec = sec) }
+            },
             onCalibrateStraightAhead = {
                 app.injector.buzz(longPress = false)
                 controller.calibrateStraightAhead()
@@ -319,6 +331,9 @@ internal fun VitureElectrochromicCardBody(
     onResumeFromLookUp: () -> Unit = {},
     onVolumeChordRecalibrateToggle: (Boolean) -> Unit = {},
     onWearAutoRecalibrateToggle: (Boolean) -> Unit = {},
+    onSteadyAutoCenterToggle: (Boolean) -> Unit = {},
+    onSteadyAutoCenterIncludePitchRollToggle: (Boolean) -> Unit = {},
+    onSteadyAutoCenterHoldSecChange: (Int) -> Unit = {},
     onCalibrateStraightAhead: () -> Unit,
     onResetCalibration: () -> Unit,
 ) {
@@ -794,6 +809,121 @@ internal fun VitureElectrochromicCardBody(
                 ),
                 modifier = Modifier.testTag("viture_wear_autocal_switch"),
             )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(PhoneSurfaceVariant.copy(alpha = 0.65f))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { onSteadyAutoCenterToggle(!cleanCfg.steadyAutoCenterEnabled) }
+                    .testTag("viture_steady_autocenter_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MyLocation,
+                    contentDescription = null,
+                    tint = if (cleanCfg.steadyAutoCenterEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-center when steady",
+                        color = PhoneOnSurface,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Silently nudges center after holding still in normal view — never resets tint or layout.",
+                        color = PhoneOnSurfaceDim,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Switch(
+                    checked = cleanCfg.steadyAutoCenterEnabled,
+                    onCheckedChange = onSteadyAutoCenterToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = PhoneOnSurface,
+                        checkedTrackColor = PhonePrimary,
+                        uncheckedThumbColor = PhoneOnSurfaceMuted,
+                        uncheckedTrackColor = PhoneSurfaceElevated,
+                    ),
+                    modifier = Modifier.testTag("viture_steady_autocenter_switch"),
+                )
+            }
+
+            AnimatedVisibility(visible = cleanCfg.steadyAutoCenterEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BinaryTintPill(
+                            label = "Yaw only",
+                            selected = !cleanCfg.steadyAutoCenterIncludePitchRoll,
+                            onClick = { onSteadyAutoCenterIncludePitchRollToggle(false) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("viture_steady_axis_yaw"),
+                        )
+                        BinaryTintPill(
+                            label = "Yaw, Pitch & Roll",
+                            selected = cleanCfg.steadyAutoCenterIncludePitchRoll,
+                            onClick = { onSteadyAutoCenterIncludePitchRollToggle(true) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("viture_steady_axis_all"),
+                        )
+                    }
+
+                    Text(
+                        text = if (cleanCfg.steadyAutoCenterIncludePitchRoll) {
+                            "Corrects yaw drift and adapts pitch & roll up to ±${VitureElectrochromicConfig.STEADY_MAX_PITCH_ROLL_SHIFT_DEG.roundToInt()}° for this session only (saved baseline stays untouched)."
+                        } else {
+                            "Recommended: fixes horizontal gyro drift without shifting your vertical or tilt angles."
+                        },
+                        color = PhoneOnSurfaceDim,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+
+                    LabeledSettingSlider(
+                        label = "Hold steady time",
+                        valueLabel = "${cleanCfg.steadyAutoCenterHoldSec} s",
+                        value = cleanCfg.steadyAutoCenterHoldSec.toFloat(),
+                        valueRange = VitureElectrochromicConfig.MIN_STEADY_AUTO_CENTER_HOLD_SEC.toFloat()..VitureElectrochromicConfig.MAX_STEADY_AUTO_CENTER_HOLD_SEC.toFloat(),
+                        onValueChange = { onSteadyAutoCenterHoldSecChange(it.roundToInt()) },
+                        testTag = "viture_steady_hold_slider",
+                    )
+
+                    if (state.isConnected && state.steadyAutoCenterProgress > 0f) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Stabilizing center… ${(state.steadyAutoCenterProgress * 100f).roundToInt()}%",
+                                color = PhoneTeal,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            LinearProgressIndicator(
+                                progress = { state.steadyAutoCenterProgress.coerceIn(0f, 1f) },
+                                color = PhoneTeal,
+                                trackColor = PhoneSurfaceElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 

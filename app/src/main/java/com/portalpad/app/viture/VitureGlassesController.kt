@@ -695,6 +695,7 @@ class VitureGlassesController(
                 lookUpParked = result.lookUpParked,
                 parkSource = result.parkSource,
                 dwellProgress = result.dwellProgress,
+                steadyAutoCenterProgress = result.steadyAutoCenterProgress,
                 savedVoltageBeforeClear = result.savedVoltageBeforeClear,
                 statusMessage = "Recalibrated & restored normal view (dim $tintPct%) — $reason.",
             )
@@ -710,6 +711,7 @@ class VitureGlassesController(
     /** Resets baseline pitch/roll offsets to `0°` and re-captures yaw center on next pose sample. */
     fun resetBaselineOffset() {
         detector.resetYawCenter()
+        detector.clearSessionBaselines()
         val updated = currentConfig.copy(
             baselinePitchOffsetDeg = 0f,
             baselineRollOffsetDeg = 0f,
@@ -944,6 +946,17 @@ class VitureGlassesController(
         if (prev.wearAutoRecalibrateEnabled && !next.wearAutoRecalibrateEnabled) {
             wearRecalibrateJob?.cancel()
             wearRecalibrateJob = null
+        }
+
+        if (prev.steadyAutoCenterEnabled != next.steadyAutoCenterEnabled ||
+            prev.steadyAutoCenterIncludePitchRoll != next.steadyAutoCenterIncludePitchRoll ||
+            prev.steadyAutoCenterHoldSec != next.steadyAutoCenterHoldSec
+        ) {
+            detector.onSteadyAutoCenterConfigChanged(
+                enabled = next.steadyAutoCenterEnabled,
+                includePitchRoll = next.steadyAutoCenterIncludePitchRoll,
+            )
+            _state.update { it.copy(steadyAutoCenterProgress = 0f) }
         }
 
         if (prev.lookUpDoubleTapEnabled != next.lookUpDoubleTapEnabled) {
@@ -1545,6 +1558,7 @@ class VitureGlassesController(
                                     lookUpParked = res.lookUpParked,
                                     parkSource = res.parkSource,
                                     dwellProgress = res.dwellProgress,
+                                    steadyAutoCenterProgress = res.steadyAutoCenterProgress,
                                     savedVoltageBeforeClear = res.savedVoltageBeforeClear,
                                 )
                             }

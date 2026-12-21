@@ -96,6 +96,12 @@ data class VitureElectrochromicConfig(
     val volumeChordRecalibrateEnabled: Boolean = true,
     /** Auto-recalibrate and restore normal view 1s after putting supported Gen2 glasses on (default on). */
     val wearAutoRecalibrateEnabled: Boolean = true,
+    /** Opt-in: silently nudge baseline center while holding steady in normal viewing (never touches tint/layout). */
+    val steadyAutoCenterEnabled: Boolean = false,
+    /** When true, steady auto-center also adapts pitch & roll (session-only, capped at ±20°); false = yaw only. */
+    val steadyAutoCenterIncludePitchRoll: Boolean = false,
+    /** Continuous stillness duration required before silent auto-center updates the baseline (10–45s, default 25s). */
+    val steadyAutoCenterHoldSec: Int = DEFAULT_STEADY_AUTO_CENTER_HOLD_SEC,
 ) {
     /** Clamps values into safe bounds and enforces minimum hysteresis separation on pitch & yaw. */
     fun sanitized(): VitureElectrochromicConfig {
@@ -157,6 +163,10 @@ data class VitureElectrochromicConfig(
             lookAwaySideSizePct = lookAwaySideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
             lookAwayLeftSideSizePct = lookAwayLeftSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
             lookAwayRightSideSizePct = lookAwayRightSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
+            steadyAutoCenterHoldSec = steadyAutoCenterHoldSec.coerceIn(
+                MIN_STEADY_AUTO_CENTER_HOLD_SEC,
+                MAX_STEADY_AUTO_CENTER_HOLD_SEC,
+            ),
         )
     }
 
@@ -296,6 +306,12 @@ data class VitureElectrochromicConfig(
 
         const val MIN_BASELINE_DEG = -30f
         const val MAX_BASELINE_DEG = 30f
+
+        const val DEFAULT_STEADY_AUTO_CENTER_HOLD_SEC = 25
+        const val MIN_STEADY_AUTO_CENTER_HOLD_SEC = 10
+        const val MAX_STEADY_AUTO_CENTER_HOLD_SEC = 45
+        const val STEADY_WINDOW_DEG = 4f
+        const val STEADY_MAX_PITCH_ROLL_SHIFT_DEG = 20f
     }
 }
 
@@ -365,6 +381,7 @@ data class VitureRuntimeState(
     val lookUpParked: Boolean = false,
     val parkSource: ParkSource = ParkSource.NONE,
     val dwellProgress: Float = 0f,
+    val steadyAutoCenterProgress: Float = 0f,
     val imuActive: Boolean = false,
     val sdkAvailable: Boolean = true,
     val statusMessage: String? = null,
