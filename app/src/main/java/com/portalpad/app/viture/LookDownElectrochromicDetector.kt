@@ -19,8 +19,15 @@ class LookDownElectrochromicDetector(
         data object None : Action
         data class ClearFilm(val savedVoltage: Float, val trigger: ClearTrigger) : Action
         data class RestoreFilm(val targetVoltage: Float) : Action
-        data class EnterLookUpPark(val savedVoltage: Float) : Action
-        data class ExitLookUpPark(val targetVoltage: Float, val writeFilm: Boolean = true) : Action
+        data class EnterLookUpPark(
+            val savedVoltage: Float,
+            val source: ParkSource = ParkSource.LOOK_UP,
+        ) : Action
+        data class ExitLookUpPark(
+            val targetVoltage: Float,
+            val writeFilm: Boolean = true,
+            val source: ParkSource = ParkSource.LOOK_UP,
+        ) : Action
     }
 
     data class UpdateResult(
@@ -28,11 +35,14 @@ class LookDownElectrochromicDetector(
         val clearTrigger: ClearTrigger,
         val tintManuallyOff: Boolean,
         val lookUpParked: Boolean,
+        val parkSource: ParkSource,
         val smoothedRawElevationDeg: Float?,
         val relativeElevationDeg: Float?,
         val smoothedRawYawDeg: Float?,
         val relativeYawDeg: Float?,
         val yawCenterOffsetDeg: Float?,
+        val smoothedRawRollDeg: Float?,
+        val relativeRollDeg: Float?,
         val dwellProgress: Float,
         val savedVoltageBeforeClear: Float?,
         val action: Action,
@@ -43,6 +53,8 @@ class LookDownElectrochromicDetector(
     private var smoothedRawYawDeg: Float? = null
     private var yawCenterDeg: Float? = null
     private var currentRelativeYawDeg: Float? = null
+    private var smoothedRawRollDeg: Float? = null
+    private var currentRelativeRollDeg: Float? = null
 
     private var phase: LookDownPhase = LookDownPhase.IDLE
     private var clearTrigger: ClearTrigger = ClearTrigger.NONE
@@ -52,24 +64,32 @@ class LookDownElectrochromicDetector(
     private var restoreStartMs: Long? = null
     private var lookUpStartMs: Long? = null
     private var lookUpAwaitSecondUntilMs: Long? = null
+    private var rightTiltStartMs: Long? = null
+    private var rightTiltAwaitSecondUntilMs: Long? = null
     private var lastTriggerForRestore: ClearTrigger = ClearTrigger.NONE
     private var dwellProgress: Float = 0f
     private var savedVoltage: Float? = null
-    private var lookUpParked: Boolean = false
+    private var parkSource: ParkSource = ParkSource.NONE
     private var lookUpArmed: Boolean = true
+    private var rightTiltArmed: Boolean = true
     // Separate per-axis re-arm flags ensure a stale/off-center yaw never locks out Look-Down.
     private var rearmPitchWhenSafe: Boolean = false
     private var rearmYawWhenSafe: Boolean = false
+
+    private val lookUpParked: Boolean get() = parkSource != ParkSource.NONE
 
     val lastSmoothedRawElevationDeg: Float? get() = smoothedRawDeg
     val lastRelativeElevationDeg: Float? get() = currentRelativeDeg
     val lastSmoothedRawYawDeg: Float? get() = smoothedRawYawDeg
     val lastRelativeYawDeg: Float? get() = currentRelativeYawDeg
     val currentYawCenterDeg: Float? get() = yawCenterDeg
+    val lastSmoothedRawRollDeg: Float? get() = smoothedRawRollDeg
+    val lastRelativeRollDeg: Float? get() = currentRelativeRollDeg
     val currentPhase: LookDownPhase get() = phase
     val currentClearTrigger: ClearTrigger get() = clearTrigger
     val isTintManuallyOff: Boolean get() = tintManuallyOff
     val isLookUpParked: Boolean get() = lookUpParked
+    val currentParkSource: ParkSource get() = parkSource
     val savedVoltageBeforeClear: Float? get() = savedVoltage
 
     fun reset() {
@@ -78,15 +98,19 @@ class LookDownElectrochromicDetector(
         smoothedRawYawDeg = null
         yawCenterDeg = null
         currentRelativeYawDeg = null
+        smoothedRawRollDeg = null
+        currentRelativeRollDeg = null
         phase = LookDownPhase.IDLE
         clearTrigger = ClearTrigger.NONE
         tintManuallyOff = false
         clearTimers()
         lastTriggerForRestore = ClearTrigger.NONE
         savedVoltage = null
-        lookUpParked = false
+        parkSource = ParkSource.NONE
         lookUpArmed = true
+        rightTiltArmed = true
         lookUpAwaitSecondUntilMs = null
+        rightTiltAwaitSecondUntilMs = null
         rearmPitchWhenSafe = false
         rearmYawWhenSafe = false
     }
@@ -102,6 +126,7 @@ class LookDownElectrochromicDetector(
             rearmPitchWhenSafe = false
             rearmYawWhenSafe = false
             lookUpAwaitSecondUntilMs = null
+            rightTiltAwaitSecondUntilMs = null
             phase = LookDownPhase.PAUSED_TINT_OFF
         } else {
             tintManuallyOff = false
@@ -158,15 +183,17 @@ class LookDownElectrochromicDetector(
     }
 
     /**
-     * Called when all three gestures (Look-Down, Look-Away, Look-Up) are disabled.
-     * Restores saved tint / exits Look-Up park immediately if active.
+     * Called when all gestures (Look-Down, Look-Away, Look-Up, Right-Tilt) are disabled.
+     * Restores saved tint / exits active park immediately if active.
      */
     fun onDisabled(): UpdateResult {
         val restoreVoltage = savedVoltage?.takeIf { !tintManuallyOff && it > CLEAR_EPSILON }
+        val activeSource = parkSource
         val action = when {
-            lookUpParked -> Action.ExitLookUpPark(
+            activeSource != ParkSource.NONE -> Action.ExitLookUpPark(
                 targetVoltage = restoreVoltage ?: 0f,
                 writeFilm = restoreVoltage != null,
+                source = activeSource,
             )
             restoreVoltage != null && isClearedPhase(phase) -> Action.RestoreFilm(restoreVoltage)
             else -> Action.None
@@ -175,9 +202,11 @@ class LookDownElectrochromicDetector(
         lastTriggerForRestore = ClearTrigger.NONE
         clearTimers()
         savedVoltage = null
-        lookUpParked = false
+        parkSource = ParkSource.NONE
         lookUpArmed = true
+        rightTiltArmed = true
         lookUpAwaitSecondUntilMs = null
+        rightTiltAwaitSecondUntilMs = null
         rearmPitchWhenSafe = false
         rearmYawWhenSafe = false
         phase = if (tintManuallyOff) LookDownPhase.PAUSED_TINT_OFF else LookDownPhase.IDLE
@@ -242,46 +271,91 @@ class LookDownElectrochromicDetector(
             dwellProgress = 0f
             phase = when {
                 tintManuallyOff -> LookDownPhase.PAUSED_TINT_OFF
-                lookUpParked -> LookDownPhase.PARKED_LOOK_UP
+                parkSource != ParkSource.NONE -> parkedPhaseFor(parkSource)
                 else -> LookDownPhase.NORMAL_VIEWING
             }
         }
         return snapshot(Action.None)
     }
 
-    /** Called when Look-Up Toggle Mode is disabled; exits park immediately so screen isn't stranded. */
+    /** Called when Right-Tilt double-tap setting toggles; clears any pending confirmation window. */
+    fun onRightTiltDoubleTapSettingChanged(): UpdateResult {
+        rightTiltAwaitSecondUntilMs = null
+        rightTiltStartMs = null
+        if (phase == LookDownPhase.AWAITING_SECOND_RIGHT_TILT || phase == LookDownPhase.PENDING_RIGHT_TILT) {
+            dwellProgress = 0f
+            phase = when {
+                tintManuallyOff -> LookDownPhase.PAUSED_TINT_OFF
+                parkSource != ParkSource.NONE -> parkedPhaseFor(parkSource)
+                else -> LookDownPhase.NORMAL_VIEWING
+            }
+        }
+        return snapshot(Action.None)
+    }
+
+    /** Called when Look-Up Toggle Mode is disabled; exits Look-Up park immediately so screen isn't stranded. */
     fun onLookUpDisabled(): UpdateResult {
         lookUpStartMs = null
         lookUpAwaitSecondUntilMs = null
         lookUpArmed = true
-        if (!lookUpParked) {
+        if (parkSource != ParkSource.LOOK_UP) {
             if (phase == LookDownPhase.PENDING_LOOK_UP || phase == LookDownPhase.AWAITING_SECOND_LOOK_UP) {
                 dwellProgress = 0f
-                phase = if (tintManuallyOff) LookDownPhase.PAUSED_TINT_OFF else LookDownPhase.NORMAL_VIEWING
+                phase = when {
+                    tintManuallyOff -> LookDownPhase.PAUSED_TINT_OFF
+                    parkSource != ParkSource.NONE -> parkedPhaseFor(parkSource)
+                    else -> LookDownPhase.NORMAL_VIEWING
+                }
             }
             return snapshot(Action.None)
         }
         return exitLookUpParkInternal(writeFilm = !tintManuallyOff)
     }
 
-    /** Manual one-tap exit from Look-Up parked mode (e.g., from Settings "Resume now" button or 4-finger tap). */
+    /** Called when Right-Tilt Toggle Mode is disabled; exits Right-Tilt park immediately so screen isn't stranded. */
+    fun onRightTiltDisabled(): UpdateResult {
+        rightTiltStartMs = null
+        rightTiltAwaitSecondUntilMs = null
+        rightTiltArmed = true
+        if (parkSource != ParkSource.RIGHT_TILT) {
+            if (phase == LookDownPhase.PENDING_RIGHT_TILT || phase == LookDownPhase.AWAITING_SECOND_RIGHT_TILT) {
+                dwellProgress = 0f
+                phase = when {
+                    tintManuallyOff -> LookDownPhase.PAUSED_TINT_OFF
+                    parkSource != ParkSource.NONE -> parkedPhaseFor(parkSource)
+                    else -> LookDownPhase.NORMAL_VIEWING
+                }
+            }
+            return snapshot(Action.None)
+        }
+        return exitLookUpParkInternal(writeFilm = !tintManuallyOff)
+    }
+
+    /** Manual one-tap exit from parked mode (e.g., Settings "Resume now" button or 4-finger tap). */
     fun resumeFromLookUpPark(): UpdateResult {
         if (!lookUpParked) return snapshot(Action.None)
         return exitLookUpParkInternal(writeFilm = !tintManuallyOff)
     }
 
-    /** Manual entry into Look-Up parked mode (e.g., via 4-finger trackpad or air mouse tap). */
-    fun enterLookUpParkManually(currentFilmVoltage: Float): UpdateResult {
+    /** Manual entry into parked mode (e.g., via 4-finger trackpad or air mouse tap). */
+    fun enterLookUpParkManually(
+        currentFilmVoltage: Float,
+        source: ParkSource = ParkSource.LOOK_UP,
+    ): UpdateResult {
         if (lookUpParked) return snapshot(Action.None)
+        val effectiveSource = if (source == ParkSource.NONE) ParkSource.LOOK_UP else source
         val saveVoltage = if (tintManuallyOff || currentFilmVoltage <= CLEAR_EPSILON) {
             0f
         } else {
             currentFilmVoltage.coerceIn(0f, 1f)
         }
-        lookUpParked = true
+        parkSource = effectiveSource
         lookUpArmed = false
+        rightTiltArmed = false
         lookUpStartMs = null
         lookUpAwaitSecondUntilMs = null
+        rightTiltStartMs = null
+        rightTiltAwaitSecondUntilMs = null
         pitchClearStartMs = null
         yawClearStartMs = null
         restoreStartMs = null
@@ -289,15 +363,21 @@ class LookDownElectrochromicDetector(
         lastTriggerForRestore = ClearTrigger.NONE
         savedVoltage = if (saveVoltage > CLEAR_EPSILON) saveVoltage else null
         dwellProgress = 1f
-        phase = LookDownPhase.PARKED_LOOK_UP
-        return snapshot(Action.EnterLookUpPark(savedVoltage = saveVoltage))
+        phase = parkedPhaseFor(effectiveSource)
+        return snapshot(Action.EnterLookUpPark(savedVoltage = saveVoltage, source = effectiveSource))
     }
 
     private fun exitLookUpParkInternal(writeFilm: Boolean): UpdateResult {
         val restoreVoltage = savedVoltage?.takeIf { it > CLEAR_EPSILON } ?: 0f
-        lookUpParked = false
-        lookUpArmed = false
+        val exitedSource = if (parkSource == ParkSource.NONE) ParkSource.LOOK_UP else parkSource
+        parkSource = ParkSource.NONE
+        if (exitedSource == ParkSource.LOOK_UP) {
+            lookUpArmed = false
+        } else {
+            rightTiltArmed = false
+        }
         lookUpAwaitSecondUntilMs = null
+        rightTiltAwaitSecondUntilMs = null
         savedVoltage = null
         clearTrigger = ClearTrigger.NONE
         lastTriggerForRestore = ClearTrigger.NONE
@@ -307,6 +387,7 @@ class LookDownElectrochromicDetector(
             Action.ExitLookUpPark(
                 targetVoltage = restoreVoltage,
                 writeFilm = writeFilm && restoreVoltage > CLEAR_EPSILON,
+                source = exitedSource,
             ),
         )
     }
@@ -316,8 +397,8 @@ class LookDownElectrochromicDetector(
      *
      * - Turning tint OFF (`<= 0`): pauses auto-clear completely (`PAUSED_TINT_OFF`) and cancels
      *   any pending restore so the glasses stay clear until the user explicitly turns tint back ON.
-     * - Turning tint ON (`> 0`): clears the manual-off lock and resumes gestures. If Look-Up was
-     *   parked, exits the parked layout while honoring the user's new manual tint voltage.
+     * - Turning tint ON (`> 0`): clears the manual-off lock and resumes gestures. If Look-Up or
+     *   Right-Tilt was parked, exits the parked layout while honoring the user's new manual tint voltage.
      */
     fun onManualFilmChanged(newVoltage: Float): UpdateResult {
         val clamped = newVoltage.coerceIn(0f, 1f)
@@ -327,15 +408,18 @@ class LookDownElectrochromicDetector(
             clearTrigger = ClearTrigger.NONE
             lastTriggerForRestore = ClearTrigger.NONE
             clearTimers()
-            lookUpParked = false
+            parkSource = ParkSource.NONE
             lookUpArmed = true
+            rightTiltArmed = true
             lookUpAwaitSecondUntilMs = null
+            rightTiltAwaitSecondUntilMs = null
             rearmPitchWhenSafe = false
             rearmYawWhenSafe = false
             phase = LookDownPhase.PAUSED_TINT_OFF
             return snapshot(Action.None)
         } else {
-            val wasLookUpParked = lookUpParked
+            val prevParkSource = parkSource
+            val wasLookUpParked = prevParkSource != ParkSource.NONE
             val wasCleared = isClearedPhase(phase)
             val wasPending = phase == LookDownPhase.PENDING_CLEAR
             val activeTrigger = if (clearTrigger != ClearTrigger.NONE) clearTrigger else lastTriggerForRestore
@@ -349,16 +433,18 @@ class LookDownElectrochromicDetector(
             clearTrigger = ClearTrigger.NONE
             lastTriggerForRestore = ClearTrigger.NONE
             clearTimers()
-            lookUpParked = false
-            lookUpArmed = !wasLookUpParked
+            parkSource = ParkSource.NONE
+            lookUpArmed = prevParkSource != ParkSource.LOOK_UP
+            rightTiltArmed = prevParkSource != ParkSource.RIGHT_TILT
             lookUpAwaitSecondUntilMs = null
+            rightTiltAwaitSecondUntilMs = null
             phase = LookDownPhase.NORMAL_VIEWING
             // Never immediately override the user turning tint back on, but keep each axis independent.
             rearmPitchWhenSafe = pitchActive
             rearmYawWhenSafe = yawActive
             return snapshot(
                 if (wasLookUpParked) {
-                    Action.ExitLookUpPark(targetVoltage = clamped, writeFilm = false)
+                    Action.ExitLookUpPark(targetVoltage = clamped, writeFilm = false, source = prevParkSource)
                 } else {
                     Action.None
                 },
@@ -383,7 +469,7 @@ class LookDownElectrochromicDetector(
     )
 
     /**
-     * Advances the unified Pitch (Look-Down) + Yaw (Look-Away) state machine.
+     * Advances the unified Pitch (Look-Down / Look-Up) + Yaw (Look-Away) + Roll (Right-Tilt) state machine.
      *
      * Passing a negative [currentFilmVoltage] signals that the hardware tint level could not be
      * read yet on reconnect; in that state, the detector keeps tracking pose without falsely
@@ -395,6 +481,7 @@ class LookDownElectrochromicDetector(
         currentFilmVoltage: Float,
         config: VitureElectrochromicConfig,
         nowMs: Long,
+        rawRollDeg: Float = Float.NaN,
     ): UpdateResult {
         if (!rawElevationDeg.isFinite()) {
             return snapshot(Action.None)
@@ -427,8 +514,25 @@ class LookDownElectrochromicDetector(
             currentRelativeYawDeg = wrapAngleDeg(smoothYaw - center)
         }
 
+        // Smooth roll (shortest-angle wrap-around, gravity-anchored: right ear down = positive deg)
+        if (rawRollDeg.isFinite()) {
+            val prevSmoothRoll = smoothedRawRollDeg
+            val smoothRoll = if (prevSmoothRoll == null) {
+                wrapAngleDeg(rawRollDeg)
+            } else {
+                val delta = wrapAngleDeg(rawRollDeg - prevSmoothRoll)
+                wrapAngleDeg(prevSmoothRoll + smoothingAlpha * delta)
+            }
+            smoothedRawRollDeg = smoothRoll
+            currentRelativeRollDeg = wrapAngleDeg(smoothRoll - cfg.baselineRollOffsetDeg)
+        }
+
         val relYaw = currentRelativeYawDeg ?: 0f
-        val anyEnabled = cfg.autoClearEnabled || cfg.lookAwayEnabled || cfg.lookUpToggleEnabled
+        val relRoll = currentRelativeRollDeg ?: 0f
+        val anyEnabled = cfg.autoClearEnabled ||
+            cfg.lookAwayEnabled ||
+            cfg.lookUpToggleEnabled ||
+            cfg.rightTiltToggleEnabled
 
         if (!anyEnabled) {
             return onDisabled()
@@ -436,7 +540,7 @@ class LookDownElectrochromicDetector(
 
         // Strict hardware-button / manual tint-off gate: never trigger or restore while tint is off.
         if (tintManuallyOff) {
-            phase = if (lookUpParked) LookDownPhase.PARKED_LOOK_UP else LookDownPhase.PAUSED_TINT_OFF
+            phase = if (parkSource != ParkSource.NONE) parkedPhaseFor(parkSource) else LookDownPhase.PAUSED_TINT_OFF
             clearTrigger = ClearTrigger.NONE
             clearTimers()
             return snapshot(Action.None)
@@ -462,50 +566,82 @@ class LookDownElectrochromicDetector(
             rearmPitchWhenSafe = false
             rearmYawWhenSafe = false
             lookUpArmed = true
+            rightTiltArmed = true
             phase = LookDownPhase.PAUSED_TINT_OFF
             return snapshot(Action.None)
         }
 
         if (phase == LookDownPhase.IDLE || phase == LookDownPhase.PAUSED_TINT_OFF) {
-            phase = if (lookUpParked) LookDownPhase.PARKED_LOOK_UP else LookDownPhase.NORMAL_VIEWING
+            phase = if (parkSource != ParkSource.NONE) parkedPhaseFor(parkSource) else LookDownPhase.NORMAL_VIEWING
         }
 
-        // Expire the second-glance window if no second upward glance has started before deadline.
-        val awaitUntil = lookUpAwaitSecondUntilMs
-        if (awaitUntil != null && lookUpStartMs == null && nowMs > awaitUntil) {
+        // Expire pending double-tap windows if no second gesture started before deadline.
+        val awaitUpUntil = lookUpAwaitSecondUntilMs
+        if (awaitUpUntil != null && lookUpStartMs == null && nowMs > awaitUpUntil) {
             lookUpAwaitSecondUntilMs = null
             if (phase == LookDownPhase.AWAITING_SECOND_LOOK_UP) {
                 dwellProgress = 0f
                 phase = LookDownPhase.NORMAL_VIEWING
             }
         }
+        val awaitTiltUntil = rightTiltAwaitSecondUntilMs
+        if (awaitTiltUntil != null && rightTiltStartMs == null && nowMs > awaitTiltUntil) {
+            rightTiltAwaitSecondUntilMs = null
+            if (phase == LookDownPhase.AWAITING_SECOND_RIGHT_TILT) {
+                dwellProgress = 0f
+                phase = LookDownPhase.NORMAL_VIEWING
+            }
+        }
 
-        // Re-arm Look-Up latch only after returning below lookUpRearmAngleDeg.
+        // Re-arm latches only after returning below their respective re-arm angles.
         if (!lookUpArmed && relPitch <= cfg.lookUpRearmAngleDeg) {
             lookUpArmed = true
         }
+        if (!rightTiltArmed && relRoll <= cfg.rightTiltRearmAngleDeg) {
+            rightTiltArmed = true
+        }
 
         val lookUpCandidate = cfg.lookUpToggleEnabled && lookUpArmed && relPitch >= cfg.lookUpAngleTriggerDeg
+        val rightTiltCandidate = cfg.rightTiltToggleEnabled && rightTiltArmed && relRoll >= cfg.rightTiltAngleTriggerDeg
 
-        // While parked in Look-Up mode, Look-Down & Look-Away yield completely so looking straight
-        // or down never fights the parked state. Only a SINGLE armed Look-Up exits park mode.
-        if (lookUpParked) {
+        // While parked, Look-Down & Look-Away yield completely. Only a SINGLE armed matching
+        // gesture exits park mode (4-finger tap and Resume button also exit cleanly).
+        if (parkSource != ParkSource.NONE) {
             pitchClearStartMs = null
             yawClearStartMs = null
             restoreStartMs = null
             lookUpAwaitSecondUntilMs = null
-            if (lookUpCandidate) {
-                val start = lookUpStartMs ?: nowMs.also { lookUpStartMs = it }
-                val elapsed = (nowMs - start).coerceAtLeast(0L)
-                dwellProgress = (elapsed.toFloat() / cfg.lookUpTriggerDwellMs.toFloat()).coerceIn(0f, 1f)
-                phase = LookDownPhase.PENDING_LOOK_UP
-                if (elapsed >= cfg.lookUpTriggerDwellMs) {
-                    return snapshot(exitLookUpParkInternal(writeFilm = true).action)
+            rightTiltAwaitSecondUntilMs = null
+            if (parkSource == ParkSource.LOOK_UP) {
+                rightTiltStartMs = null
+                if (lookUpCandidate) {
+                    val start = lookUpStartMs ?: nowMs.also { lookUpStartMs = it }
+                    val elapsed = (nowMs - start).coerceAtLeast(0L)
+                    dwellProgress = (elapsed.toFloat() / cfg.lookUpTriggerDwellMs.toFloat()).coerceIn(0f, 1f)
+                    phase = LookDownPhase.PENDING_LOOK_UP
+                    if (elapsed >= cfg.lookUpTriggerDwellMs) {
+                        return snapshot(exitLookUpParkInternal(writeFilm = true).action)
+                    }
+                } else {
+                    lookUpStartMs = null
+                    dwellProgress = 0f
+                    phase = LookDownPhase.PARKED_LOOK_UP
                 }
             } else {
                 lookUpStartMs = null
-                dwellProgress = 0f
-                phase = LookDownPhase.PARKED_LOOK_UP
+                if (rightTiltCandidate) {
+                    val start = rightTiltStartMs ?: nowMs.also { rightTiltStartMs = it }
+                    val elapsed = (nowMs - start).coerceAtLeast(0L)
+                    dwellProgress = (elapsed.toFloat() / cfg.rightTiltTriggerDwellMs.toFloat()).coerceIn(0f, 1f)
+                    phase = LookDownPhase.PENDING_RIGHT_TILT
+                    if (elapsed >= cfg.rightTiltTriggerDwellMs) {
+                        return snapshot(exitLookUpParkInternal(writeFilm = true).action)
+                    }
+                } else {
+                    rightTiltStartMs = null
+                    dwellProgress = 0f
+                    phase = LookDownPhase.PARKED_RIGHT_TILT
+                }
             }
             return snapshot(Action.None)
         }
@@ -532,6 +668,8 @@ class LookDownElectrochromicDetector(
             if (lookUpCandidate) {
                 pitchClearStartMs = null
                 yawClearStartMs = null
+                rightTiltStartMs = null
+                rightTiltAwaitSecondUntilMs = null
                 val confirmingSecond = cfg.lookUpDoubleTapEnabled && lookUpAwaitSecondUntilMs != null
                 val requiredDwellMs = if (confirmingSecond) {
                     minOf(cfg.lookUpTriggerDwellMs, LOOK_UP_SECOND_CONFIRM_MAX_DWELL_MS)
@@ -551,7 +689,7 @@ class LookDownElectrochromicDetector(
                         dwellProgress = 1f
                         phase = LookDownPhase.AWAITING_SECOND_LOOK_UP
                     } else {
-                        lookUpParked = true
+                        parkSource = ParkSource.LOOK_UP
                         lookUpArmed = false
                         lookUpStartMs = null
                         lookUpAwaitSecondUntilMs = null
@@ -560,21 +698,70 @@ class LookDownElectrochromicDetector(
                         lastTriggerForRestore = ClearTrigger.NONE
                         dwellProgress = 1f
                         phase = LookDownPhase.PARKED_LOOK_UP
-                        action = Action.EnterLookUpPark(savedVoltage = filmVoltage)
+                        action = Action.EnterLookUpPark(savedVoltage = filmVoltage, source = ParkSource.LOOK_UP)
                     }
                 }
                 return snapshot(action)
             } else {
                 lookUpStartMs = null
-                val activeWindowUntil = lookUpAwaitSecondUntilMs
-                if (cfg.lookUpToggleEnabled && cfg.lookUpDoubleTapEnabled &&
-                    activeWindowUntil != null && nowMs <= activeWindowUntil && !downCandidate && !awayCandidate
-                ) {
-                    val remaining = (activeWindowUntil - nowMs).coerceAtLeast(0L)
-                    dwellProgress = (remaining.toFloat() / LOOK_UP_DOUBLE_TAP_WINDOW_MS.toFloat()).coerceIn(0f, 1f)
-                    phase = LookDownPhase.AWAITING_SECOND_LOOK_UP
-                    return snapshot(Action.None)
+            }
+
+            if (rightTiltCandidate) {
+                pitchClearStartMs = null
+                yawClearStartMs = null
+                lookUpAwaitSecondUntilMs = null
+                val confirmingSecond = cfg.rightTiltDoubleTapEnabled && rightTiltAwaitSecondUntilMs != null
+                val requiredDwellMs = if (confirmingSecond) {
+                    minOf(cfg.rightTiltTriggerDwellMs, LOOK_UP_SECOND_CONFIRM_MAX_DWELL_MS)
+                } else {
+                    cfg.rightTiltTriggerDwellMs
                 }
+                val start = rightTiltStartMs ?: nowMs.also { rightTiltStartMs = it }
+                val elapsed = (nowMs - start).coerceAtLeast(0L)
+                dwellProgress = (elapsed.toFloat() / requiredDwellMs.toFloat()).coerceIn(0f, 1f)
+                phase = LookDownPhase.PENDING_RIGHT_TILT
+                if (elapsed >= requiredDwellMs) {
+                    if (cfg.rightTiltDoubleTapEnabled && !confirmingSecond) {
+                        rightTiltAwaitSecondUntilMs = nowMs + LOOK_UP_DOUBLE_TAP_WINDOW_MS
+                        rightTiltArmed = false
+                        rightTiltStartMs = null
+                        dwellProgress = 1f
+                        phase = LookDownPhase.AWAITING_SECOND_RIGHT_TILT
+                    } else {
+                        parkSource = ParkSource.RIGHT_TILT
+                        rightTiltArmed = false
+                        rightTiltStartMs = null
+                        rightTiltAwaitSecondUntilMs = null
+                        savedVoltage = filmVoltage
+                        clearTrigger = ClearTrigger.NONE
+                        lastTriggerForRestore = ClearTrigger.NONE
+                        dwellProgress = 1f
+                        phase = LookDownPhase.PARKED_RIGHT_TILT
+                        action = Action.EnterLookUpPark(savedVoltage = filmVoltage, source = ParkSource.RIGHT_TILT)
+                    }
+                }
+                return snapshot(action)
+            } else {
+                rightTiltStartMs = null
+            }
+
+            val activeUpWindowUntil = lookUpAwaitSecondUntilMs
+            if (cfg.lookUpToggleEnabled && cfg.lookUpDoubleTapEnabled &&
+                activeUpWindowUntil != null && nowMs <= activeUpWindowUntil && !downCandidate && !awayCandidate
+            ) {
+                val remaining = (activeUpWindowUntil - nowMs).coerceAtLeast(0L)
+                dwellProgress = (remaining.toFloat() / LOOK_UP_DOUBLE_TAP_WINDOW_MS.toFloat()).coerceIn(0f, 1f)
+                phase = LookDownPhase.AWAITING_SECOND_LOOK_UP
+                return snapshot(Action.None)
+            }
+            val activeTiltWindowUntil = rightTiltAwaitSecondUntilMs
+            if (cfg.rightTiltToggleEnabled && cfg.rightTiltDoubleTapEnabled &&
+                activeTiltWindowUntil != null && nowMs <= activeTiltWindowUntil && !downCandidate && !awayCandidate
+            ) {
+                val remaining = (activeTiltWindowUntil - nowMs).coerceAtLeast(0L)
+                dwellProgress = (remaining.toFloat() / LOOK_UP_DOUBLE_TAP_WINDOW_MS.toFloat()).coerceIn(0f, 1f)
+                phase = LookDownPhase.AWAITING_SECOND_RIGHT_TILT
+                return snapshot(Action.None)
             }
 
             // Update independent enter dwell timers for Pitch and Yaw.
@@ -686,11 +873,17 @@ class LookDownElectrochromicDetector(
         else -> ClearTrigger.NONE
     }
 
+    private fun parkedPhaseFor(source: ParkSource): LookDownPhase = when (source) {
+        ParkSource.RIGHT_TILT -> LookDownPhase.PARKED_RIGHT_TILT
+        ParkSource.LOOK_UP, ParkSource.NONE -> LookDownPhase.PARKED_LOOK_UP
+    }
+
     private fun clearTimers() {
         pitchClearStartMs = null
         yawClearStartMs = null
         restoreStartMs = null
         lookUpStartMs = null
+        rightTiltStartMs = null
         dwellProgress = 0f
     }
 
@@ -699,11 +892,14 @@ class LookDownElectrochromicDetector(
         clearTrigger = clearTrigger,
         tintManuallyOff = tintManuallyOff,
         lookUpParked = lookUpParked,
+        parkSource = parkSource,
         smoothedRawElevationDeg = smoothedRawDeg,
         relativeElevationDeg = currentRelativeDeg,
         smoothedRawYawDeg = smoothedRawYawDeg,
         relativeYawDeg = currentRelativeYawDeg,
         yawCenterOffsetDeg = yawCenterDeg,
+        smoothedRawRollDeg = smoothedRawRollDeg,
+        relativeRollDeg = currentRelativeRollDeg,
         dwellProgress = dwellProgress,
         savedVoltageBeforeClear = savedVoltage,
         action = action,
@@ -770,6 +966,28 @@ class LookDownElectrochromicDetector(
             } else {
                 // Gen1/Gen2 NWU frame: positive yaw = CCW (leftward) -> negate so right is positive.
                 wrapAngleDeg(-pose7[2])
+            }
+        }
+
+        /**
+         * Normalizes raw SDK pose samples into a unified head roll angle in degrees:
+         * `0°` = upright/level, negative = tilting LEFT ear toward left shoulder,
+         * positive = tilting RIGHT ear toward right shoulder.
+         */
+        fun normalizeRollDeg(pose7: FloatArray, deviceType: Int): Float {
+            if (pose7.size < 7) return Float.NaN
+            return if (deviceType == VitureModels.DEVICE_TYPE_CARINA) {
+                val qw = pose7[3].toDouble()
+                val qx = pose7[4].toDouble()
+                val qy = pose7[5].toDouble()
+                val qz = pose7[6].toDouble()
+                // In OpenGL Y-up (X right, Y up, Z back), tilting right drops +X below the horizon (rightY < 0).
+                val rightY = 2.0 * (qw * qz + qx * qy)
+                val upY = 1.0 - 2.0 * (qx * qx + qz * qz)
+                wrapAngleDeg(Math.toDegrees(atan2(-rightY, upY)).toFloat())
+            } else {
+                // Gen1/Gen2 NWU frame (X forward, Y left, Z up): right-hand rule around +X gives right ear down = positive roll.
+                wrapAngleDeg(pose7[0])
             }
         }
     }

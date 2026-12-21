@@ -90,6 +90,7 @@ class VitureGlassesController(
     )
 
     private data class LookUpParkSnapshot(
+        val source: ParkSource,
         val prevSideMode: SideModeConfig,
         val prevTheaterMode: TheaterModeConfig,
         val prevScreenSizePct: Int,
@@ -479,6 +480,7 @@ class VitureGlassesController(
                 clearTrigger = updated.clearTrigger,
                 tintManuallyOff = updated.tintManuallyOff,
                 lookUpParked = updated.lookUpParked,
+                parkSource = updated.parkSource,
                 dwellProgress = updated.dwellProgress,
             )
         }
@@ -492,7 +494,7 @@ class VitureGlassesController(
         }
     }
 
-    /** Manually exits Look-Up parked mode (e.g., from Settings "Resume now" button). */
+    /** Manually exits Look-Up or Right-Tilt parked mode (e.g., from Settings "Resume" button). */
     fun resumeFromLookUpPark() {
         val result = detector.resumeFromLookUpPark()
         val exitAct = result.action as? LookDownElectrochromicDetector.Action.ExitLookUpPark
@@ -511,24 +513,36 @@ class VitureGlassesController(
                 clearTrigger = result.clearTrigger,
                 tintManuallyOff = result.tintManuallyOff,
                 lookUpParked = result.lookUpParked,
+                parkSource = result.parkSource,
                 dwellProgress = result.dwellProgress,
             )
         }
     }
 
     /**
-     * Toggles Look-Up Pause & Dock from a 4-finger trackpad or air mouse tap.
+     * Handles a 4-finger trackpad or air mouse tap:
+     * - If currently parked by Right-Tilt, exits when `rightTiltFourFingerTapEnabled` is on.
+     * - If currently parked by Look-Up, exits when `lookUpFourFingerTapEnabled` is on.
+     * - If not parked, activates Look-Up Pause & Dock when `lookUpFourFingerTapEnabled` is on.
      * Returns `true` if the tap activated or exited parked mode, `false` if disabled.
      */
     fun toggleLookUpParkFromFourFingerTap(): Boolean {
-        if (!currentConfig.lookUpFourFingerTapEnabled) return false
-        if (detector.isLookUpParked || lookUpParkRequested) {
+        val activeSource = detector.currentParkSource
+        if (activeSource == ParkSource.RIGHT_TILT) {
+            if (!currentConfig.rightTiltFourFingerTapEnabled) return false
             resumeFromLookUpPark()
             return true
         }
+        if (activeSource == ParkSource.LOOK_UP || lookUpParkRequested) {
+            if (!currentConfig.lookUpFourFingerTapEnabled) return false
+            resumeFromLookUpPark()
+            return true
+        }
+        if (!currentConfig.lookUpFourFingerTapEnabled) return false
         val writeTint = _state.value.supportsElectrochromic && !detector.isTintManuallyOff
         val result = detector.enterLookUpParkManually(
             currentFilmVoltage = if (writeTint) _state.value.filmVoltage else 0f,
+            source = ParkSource.LOOK_UP,
         )
         if (result.action !is LookDownElectrochromicDetector.Action.EnterLookUpPark) {
             return false
@@ -541,6 +555,7 @@ class VitureGlassesController(
                 clearTrigger = result.clearTrigger,
                 tintManuallyOff = result.tintManuallyOff,
                 lookUpParked = result.lookUpParked,
+                parkSource = result.parkSource,
                 dwellProgress = result.dwellProgress,
             )
         }
@@ -556,22 +571,22 @@ class VitureGlassesController(
                 lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
             }
         }
-        enterLookUpParkAsync(currentConfig)
+        enterLookUpParkAsync(currentConfig, ParkSource.LOOK_UP)
         return true
     }
 
-    /** Saves the current smoothed pitch & yaw as the user's `0°` straight-ahead reference. */
+    /** Saves the current smoothed pitch, yaw, and roll as the user's `0°` straight-ahead reference. */
     fun calibrateStraightAhead() {
         val rawPitch = detector.lastSmoothedRawElevationDeg
         val rawYaw = detector.calibrateYawCenterToCurrent()
-        if (rawPitch == null && rawYaw == null) return
-        val updated = if (rawPitch != null) {
-            currentConfig.copy(baselinePitchOffsetDeg = rawPitch).sanitized()
-        } else {
-            currentConfig
-        }
+        val rawRoll = detector.lastSmoothedRawRollDeg
+        if (rawPitch == null && rawYaw == null && rawRoll == null) return
+        val updated = currentConfig.copy(
+            baselinePitchOffsetDeg = rawPitch ?: currentConfig.baselinePitchOffsetDeg,
+            baselineRollOffsetDeg = rawRoll ?: currentConfig.baselineRollOffsetDeg,
+        ).sanitized()
         currentConfig = updated
-        if (rawPitch != null) {
+        if (rawPitch != null || rawRoll != null) {
             scope.launch { prefs.setVitureElectrochromicConfig(updated) }
         }
         _state.update {
@@ -579,21 +594,29 @@ class VitureGlassesController(
                 relativeElevationDeg = if (rawPitch != null) 0f else it.relativeElevationDeg,
                 relativeYawDeg = if (rawYaw != null) 0f else it.relativeYawDeg,
                 yawCenterOffsetDeg = rawYaw ?: it.yawCenterOffsetDeg,
+                relativeRollDeg = if (rawRoll != null) 0f else it.relativeRollDeg,
                 statusMessage = when {
+                    rawPitch != null && rawRoll != null && rawYaw != null ->
+                        "Straight-ahead calibrated (pitch ${formatSignedDeg(rawPitch)}, roll ${formatSignedDeg(rawRoll)}, yaw centered)."
                     rawPitch != null && rawYaw != null ->
                         "Straight-ahead calibrated (pitch ${formatSignedDeg(rawPitch)}, yaw centered)."
                     rawPitch != null ->
                         "Straight-ahead pitch calibrated (${formatSignedDeg(rawPitch)})."
+                    rawRoll != null ->
+                        "Straight-ahead roll calibrated (${formatSignedDeg(rawRoll)})."
                     else -> "Straight-ahead yaw centered."
                 },
             )
         }
     }
 
-    /** Resets baseline pitch offset to `0°` and re-captures yaw center on next pose sample. */
+    /** Resets baseline pitch/roll offsets to `0°` and re-captures yaw center on next pose sample. */
     fun resetBaselineOffset() {
         detector.resetYawCenter()
-        val updated = currentConfig.copy(baselinePitchOffsetDeg = 0f).sanitized()
+        val updated = currentConfig.copy(
+            baselinePitchOffsetDeg = 0f,
+            baselineRollOffsetDeg = 0f,
+        ).sanitized()
         currentConfig = updated
         scope.launch { prefs.setVitureElectrochromicConfig(updated) }
         _state.update {
@@ -601,6 +624,7 @@ class VitureGlassesController(
                 relativeElevationDeg = detector.lastSmoothedRawElevationDeg,
                 relativeYawDeg = null,
                 yawCenterOffsetDeg = null,
+                relativeRollDeg = detector.lastSmoothedRawRollDeg,
                 statusMessage = "Straight-ahead calibration reset.",
             )
         }
@@ -743,7 +767,8 @@ class VitureGlassesController(
 
             val anyEnabled = currentConfig.autoClearEnabled ||
                 currentConfig.lookAwayEnabled ||
-                currentConfig.lookUpToggleEnabled
+                currentConfig.lookUpToggleEnabled ||
+                currentConfig.rightTiltToggleEnabled
             var imuOpened = false
             if (anyEnabled) {
                 imuOpened = VitureSdkBridge.openImu() == 0
@@ -789,8 +814,14 @@ class VitureGlassesController(
         prev: VitureElectrochromicConfig,
         next: VitureElectrochromicConfig,
     ) {
-        val prevAny = prev.autoClearEnabled || prev.lookAwayEnabled || prev.lookUpToggleEnabled
-        val nextAny = next.autoClearEnabled || next.lookAwayEnabled || next.lookUpToggleEnabled
+        val prevAny = prev.autoClearEnabled ||
+            prev.lookAwayEnabled ||
+            prev.lookUpToggleEnabled ||
+            prev.rightTiltToggleEnabled
+        val nextAny = next.autoClearEnabled ||
+            next.lookAwayEnabled ||
+            next.lookUpToggleEnabled ||
+            next.rightTiltToggleEnabled
 
         if (!prev.lookAwayEnabled && next.lookAwayEnabled) {
             detector.resetYawCenter()
@@ -806,21 +837,45 @@ class VitureGlassesController(
             }
         }
 
-        // Live preview of Side Mode position / size while Look-Up is currently parked
+        if (prev.rightTiltDoubleTapEnabled != next.rightTiltDoubleTapEnabled) {
+            val res = detector.onRightTiltDoubleTapSettingChanged()
+            _state.update {
+                it.copy(
+                    lookDownPhase = res.phase,
+                    dwellProgress = res.dwellProgress,
+                )
+            }
+        }
+
+        // Live preview of Side Mode position / size while parked
         // without overwriting the saved pre-park snapshot.
-        if (lookUpParkRequested &&
-            (prev.lookUpSideCorner != next.lookUpSideCorner || prev.lookUpSideSizePct != next.lookUpSideSizePct)
-        ) {
+        val lookUpLayoutChanged =
+            prev.lookUpSideCorner != next.lookUpSideCorner || prev.lookUpSideSizePct != next.lookUpSideSizePct
+        val rightTiltLayoutChanged =
+            prev.rightTiltSideCorner != next.rightTiltSideCorner || prev.rightTiltSideSizePct != next.rightTiltSideSizePct
+        if (lookUpParkRequested && (lookUpLayoutChanged || rightTiltLayoutChanged)) {
             scope.launch(Dispatchers.IO) {
                 layoutMutex.withLock {
                     val snap = lookUpSnapshot ?: return@withLock
                     if (!lookUpParkRequested) return@withLock
+                    val previewTarget = when (snap.source) {
+                        ParkSource.RIGHT_TILT -> if (rightTiltLayoutChanged) {
+                            next.rightTiltSideCorner to next.rightTiltSideSizePct
+                        } else {
+                            null
+                        }
+                        ParkSource.LOOK_UP, ParkSource.NONE -> if (lookUpLayoutChanged) {
+                            next.lookUpSideCorner to next.lookUpSideSizePct
+                        } else {
+                            null
+                        }
+                    } ?: return@withLock
                     runCatching {
                         prefs.setSideModeConfig(
-                            snap.prevSideMode.withAllSize(next.lookUpSideCorner, next.lookUpSideSizePct, enable = true),
+                            snap.prevSideMode.withAllSize(previewTarget.first, previewTarget.second, enable = true),
                         )
                     }.onFailure { err ->
-                        Log.w(TAG, "Look-Up live preview update failed: ${err.message}")
+                        Log.w(TAG, "Park live preview update failed: ${err.message}")
                     }
                 }
             }
@@ -849,6 +904,9 @@ class VitureGlassesController(
             }
             if (prev.lookUpToggleEnabled && !next.lookUpToggleEnabled) {
                 applyDetectorDisableResult(detector.onLookUpDisabled(), closeImu = false)
+            }
+            if (prev.rightTiltToggleEnabled && !next.rightTiltToggleEnabled) {
+                applyDetectorDisableResult(detector.onRightTiltDisabled(), closeImu = false)
             }
             if (nextAny && (!_state.value.imuActive || !prevAny)) {
                 syncImuRunningState()
@@ -881,6 +939,7 @@ class VitureGlassesController(
                 clearTrigger = result.clearTrigger,
                 tintManuallyOff = result.tintManuallyOff,
                 lookUpParked = result.lookUpParked,
+                parkSource = result.parkSource,
                 dwellProgress = result.dwellProgress,
                 savedVoltageBeforeClear = result.savedVoltageBeforeClear,
                 filmVoltage = restore ?: it.filmVoltage,
@@ -982,14 +1041,21 @@ class VitureGlassesController(
         }
     }
 
-    private fun enterLookUpParkAsync(cfg: VitureElectrochromicConfig) {
+    private fun enterLookUpParkAsync(
+        cfg: VitureElectrochromicConfig,
+        source: ParkSource = ParkSource.LOOK_UP,
+    ) {
+        val effectiveSource = if (source == ParkSource.RIGHT_TILT) ParkSource.RIGHT_TILT else ParkSource.LOOK_UP
+        val muteEnabled = if (effectiveSource == ParkSource.RIGHT_TILT) cfg.rightTiltMuteEnabled else cfg.lookUpMuteEnabled
+        val targetCorner = if (effectiveSource == ParkSource.RIGHT_TILT) cfg.rightTiltSideCorner else cfg.lookUpSideCorner
+        val targetSizePct = if (effectiveSource == ParkSource.RIGHT_TILT) cfg.rightTiltSideSizePct else cfg.lookUpSideSizePct
         lookUpParkRequested = true
         clearLayoutRequested = false
         activeClearDockTarget = null
         scope.launch(Dispatchers.IO) {
             layoutMutex.withLock {
                 if (!lookUpParkRequested || lookUpSnapshot != null) return@withLock
-                // Inherit any active clear-mode layout snapshot so exiting Look-Up restores the
+                // Inherit any active clear-mode layout snapshot so exiting restores the
                 // true original layout rather than a temporary Look-Down/Look-Away dock.
                 val inherited = clearLayoutSnapshot
                 clearLayoutSnapshot = null
@@ -1000,18 +1066,19 @@ class VitureGlassesController(
                 val prevSize = inherited?.prevScreenSizePct
                     ?: runCatching { prefs.screenSizePct.first() }.getOrDefault(100)
 
-                val (wasMuted, prevRawVol) = if (cfg.lookUpMuteEnabled) {
+                val (wasMuted, prevRawVol) = if (muteEnabled) {
                     media?.captureMuteSnapshot() ?: (false to -1)
                 } else {
                     false to -1
                 }
-                val didMute = cfg.lookUpMuteEnabled && !wasMuted
+                val didMute = muteEnabled && !wasMuted
                 if (didMute) {
                     media?.setMutedSilent(muted = true)
                 }
                 val pausedPkgs = media?.pausePlayingSessions().orEmpty()
 
                 lookUpSnapshot = LookUpParkSnapshot(
+                    source = effectiveSource,
                     prevSideMode = prevSide,
                     prevTheaterMode = prevTheater,
                     prevScreenSizePct = prevSize,
@@ -1022,18 +1089,18 @@ class VitureGlassesController(
 
                 if (prevTheater.isFramingDisplay()) {
                     runCatching { prefs.setTheaterModeConfig(prevTheater.withOff()) }
-                        .onFailure { Log.w(TAG, "Look-Up failed to pause Theater Mode: ${it.message}") }
+                        .onFailure { Log.w(TAG, "$effectiveSource failed to pause Theater Mode: ${it.message}") }
                 }
                 val parkedSide = prevSide.withAllSize(
-                    corner = cfg.lookUpSideCorner,
-                    pct = cfg.lookUpSideSizePct,
+                    corner = targetCorner,
+                    pct = targetSizePct,
                     enable = true,
                 )
                 runCatching { prefs.setSideModeConfig(parkedSide) }
-                    .onFailure { Log.w(TAG, "Look-Up failed to dock Side Mode: ${it.message}") }
+                    .onFailure { Log.w(TAG, "$effectiveSource failed to dock Side Mode: ${it.message}") }
                 Log.i(
                     TAG,
-                    "Look-Up parked: corner=${cfg.lookUpSideCorner} size=${cfg.lookUpSideSizePct}% paused=${pausedPkgs.size} muted=$didMute theaterWasActive=${prevTheater.isFramingDisplay()}",
+                    "$effectiveSource parked: corner=$targetCorner size=$targetSizePct% paused=${pausedPkgs.size} muted=$didMute theaterWasActive=${prevTheater.isFramingDisplay()}",
                 )
             }
         }
@@ -1084,7 +1151,8 @@ class VitureGlassesController(
         if (!_state.value.supportsElectrochromic) return
         val anyEnabled = currentConfig.autoClearEnabled ||
             currentConfig.lookAwayEnabled ||
-            currentConfig.lookUpToggleEnabled
+            currentConfig.lookUpToggleEnabled ||
+            currentConfig.rightTiltToggleEnabled
         scope.launch(sdkDispatcher) {
             if (anyEnabled && !_state.value.imuActive) {
                 val ok = VitureSdkBridge.openImu() == 0
@@ -1093,11 +1161,13 @@ class VitureGlassesController(
                         imuActive = ok,
                         lookDownPhase = when {
                             detector.isTintManuallyOff -> LookDownPhase.PAUSED_TINT_OFF
+                            detector.currentParkSource == ParkSource.RIGHT_TILT -> LookDownPhase.PARKED_RIGHT_TILT
                             detector.isLookUpParked -> LookDownPhase.PARKED_LOOK_UP
                             ok -> LookDownPhase.NORMAL_VIEWING
                             else -> LookDownPhase.IDLE
                         },
                         lookUpParked = detector.isLookUpParked,
+                        parkSource = detector.currentParkSource,
                         statusMessage = if (!ok) {
                             "Tint connected; head-tracking IMU unavailable in current glasses mode."
                         } else {
@@ -1147,6 +1217,7 @@ class VitureGlassesController(
                                 clearTrigger = manual.clearTrigger,
                                 tintManuallyOff = manual.tintManuallyOff,
                                 lookUpParked = manual.lookUpParked,
+                                parkSource = manual.parkSource,
                                 dwellProgress = manual.dwellProgress,
                             )
                         }
@@ -1173,10 +1244,11 @@ class VitureGlassesController(
                     }
                 }
 
-                // 3) Feed head-pose elevation & yaw into the unified detector.
+                // 3) Feed head-pose elevation, yaw & roll into the unified detector.
                 val anyEnabled = currentConfig.autoClearEnabled ||
                     currentConfig.lookAwayEnabled ||
-                    currentConfig.lookUpToggleEnabled
+                    currentConfig.lookUpToggleEnabled ||
+                    currentConfig.rightTiltToggleEnabled
                 if (anyEnabled && _state.value.imuActive) {
                     val snap = VitureSdkBridge.getPoseSnapshot()
                     if (snap != null && snap.size >= 9) {
@@ -1186,6 +1258,7 @@ class VitureGlassesController(
                             lastPoseSeq = seq
                             val rawElev = LookDownElectrochromicDetector.normalizeElevationDeg(snap, devType)
                             val rawYaw = LookDownElectrochromicDetector.normalizeYawDeg(snap, devType)
+                            val rawRoll = LookDownElectrochromicDetector.normalizeRollDeg(snap, devType)
                             val now = SystemClock.elapsedRealtime()
                             val currentVoltageArg = if (filmVoltageReadable) _state.value.filmVoltage else -1f
                             var res = detector.onPoseSample(
@@ -1194,6 +1267,7 @@ class VitureGlassesController(
                                 currentFilmVoltage = currentVoltageArg,
                                 config = currentConfig,
                                 nowMs = now,
+                                rawRollDeg = rawRoll,
                             )
                             var newVoltage = _state.value.filmVoltage
                             when (val act = res.action) {
@@ -1230,10 +1304,10 @@ class VitureGlassesController(
                                     if (rc == 0) {
                                         newVoltage = 0f
                                     } else {
-                                        Log.w(TAG, "Look-Up enter setFilmVoltage(0f) failed rc=$rc")
+                                        Log.w(TAG, "${act.source} enter setFilmVoltage(0f) failed rc=$rc")
                                     }
                                     lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
-                                    enterLookUpParkAsync(currentConfig)
+                                    enterLookUpParkAsync(currentConfig, act.source)
                                 }
                                 is LookDownElectrochromicDetector.Action.ExitLookUpPark -> {
                                     if (act.writeFilm && act.targetVoltage > LookDownElectrochromicDetector.CLEAR_EPSILON) {
@@ -1243,7 +1317,7 @@ class VitureGlassesController(
                                         if (rc == 0) {
                                             newVoltage = act.targetVoltage
                                         } else {
-                                            Log.w(TAG, "Look-Up exit setFilmVoltage(${act.targetVoltage}) failed rc=$rc")
+                                            Log.w(TAG, "${act.source} exit setFilmVoltage(${act.targetVoltage}) failed rc=$rc")
                                         }
                                         lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
                                     }
@@ -1266,10 +1340,13 @@ class VitureGlassesController(
                                     smoothedRawYawDeg = res.smoothedRawYawDeg,
                                     relativeYawDeg = res.relativeYawDeg,
                                     yawCenterOffsetDeg = res.yawCenterOffsetDeg,
+                                    smoothedRawRollDeg = res.smoothedRawRollDeg,
+                                    relativeRollDeg = res.relativeRollDeg,
                                     lookDownPhase = res.phase,
                                     clearTrigger = res.clearTrigger,
                                     tintManuallyOff = res.tintManuallyOff,
                                     lookUpParked = res.lookUpParked,
+                                    parkSource = res.parkSource,
                                     dwellProgress = res.dwellProgress,
                                     savedVoltageBeforeClear = res.savedVoltageBeforeClear,
                                 )

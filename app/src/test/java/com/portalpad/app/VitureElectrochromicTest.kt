@@ -4,6 +4,7 @@ import com.portalpad.app.data.SideCorner
 import com.portalpad.app.viture.ClearTrigger
 import com.portalpad.app.viture.LookDownElectrochromicDetector
 import com.portalpad.app.viture.LookDownPhase
+import com.portalpad.app.viture.ParkSource
 import com.portalpad.app.viture.VitureElectrochromicConfig
 import com.portalpad.app.viture.VitureModels
 import com.portalpad.app.viture.VitureRuntimeState
@@ -742,4 +743,231 @@ class VitureElectrochromicTest {
             exitedTintOff.action,
         )
     }
+
+    @Test
+    fun normalizeRoll_gen1Gen2AndCarina_rightPositiveLeftNegative() {
+        // Gen1/2 NWU: right ear down around +X = positive roll
+        val rightGen2 = floatArrayOf(22f, 0f, 0f, 1f, 0f, 0f, 0f)
+        assertEquals(22f, LookDownElectrochromicDetector.normalizeRollDeg(rightGen2, VitureModels.DEVICE_TYPE_GEN2), 0.01f)
+        val leftGen1 = floatArrayOf(-18f, 0f, 0f, 1f, 0f, 0f, 0f)
+        assertEquals(-18f, LookDownElectrochromicDetector.normalizeRollDeg(leftGen1, VitureModels.DEVICE_TYPE_GEN1), 0.01f)
+
+        // Carina OpenGL Y-up: right-shoulder tilt of +25° is rotation around +Z by -25°
+        val rollRad = Math.toRadians(-25.0)
+        val rightCarina = floatArrayOf(
+            0f, 0f, 0f,
+            cos(rollRad / 2.0).toFloat(), 0f, 0f, sin(rollRad / 2.0).toFloat(),
+        )
+        assertEquals(25f, LookDownElectrochromicDetector.normalizeRollDeg(rightCarina, VitureModels.DEVICE_TYPE_CARINA), 0.1f)
+
+        // Left-shoulder tilt of -20° is rotation around +Z by +20°
+        val leftRad = Math.toRadians(20.0)
+        val leftCarina = floatArrayOf(
+            0f, 0f, 0f,
+            cos(leftRad / 2.0).toFloat(), 0f, 0f, sin(leftRad / 2.0).toFloat(),
+        )
+        assertEquals(-20f, LookDownElectrochromicDetector.normalizeRollDeg(leftCarina, VitureModels.DEVICE_TYPE_CARINA), 0.1f)
+
+        // Combined yaw * pitch * roll quaternion preserves exact roll angle
+        val qYaw = quatAxisAngle(0.0, 1.0, 0.0, Math.toRadians(-40.0))
+        val qPitch = quatAxisAngle(1.0, 0.0, 0.0, Math.toRadians(15.0))
+        val qRoll = quatAxisAngle(0.0, 0.0, 1.0, Math.toRadians(-28.0))
+        val qCombined = quatMul(quatMul(qYaw, qPitch), qRoll)
+        val combinedPose = floatArrayOf(0f, 0f, 0f, qCombined[0], qCombined[1], qCombined[2], qCombined[3])
+        assertEquals(28f, LookDownElectrochromicDetector.normalizeRollDeg(combinedPose, VitureModels.DEVICE_TYPE_CARINA), 0.15f)
+    }
+
+    @Test
+    fun rightTiltDefaults_andHysteresisUpdaters() {
+        val cfg = VitureElectrochromicConfig()
+        assertFalse(cfg.rightTiltToggleEnabled)
+        assertEquals(18f, cfg.rightTiltAngleTriggerDeg, 0.01f)
+        assertEquals(8f, cfg.rightTiltRearmAngleDeg, 0.01f)
+        assertEquals(450, cfg.rightTiltTriggerDwellMs)
+        assertEquals(SideCorner.TC, cfg.rightTiltSideCorner)
+        assertEquals(50, cfg.rightTiltSideSizePct)
+        assertFalse(cfg.rightTiltMuteEnabled)
+        assertFalse(cfg.rightTiltDoubleTapEnabled)
+        assertTrue(cfg.rightTiltFourFingerTapEnabled)
+        assertEquals(0f, cfg.baselineRollOffsetDeg, 0.01f)
+
+        val pulledDown = cfg.withRightTiltTriggerAngle(12f)
+        assertEquals(12f, pulledDown.rightTiltAngleTriggerDeg, 0.01f)
+        assertEquals(4f, pulledDown.rightTiltRearmAngleDeg, 0.01f)
+
+        val pushedUp = cfg.withRightTiltRearmAngle(15f)
+        assertEquals(15f, pushedUp.rightTiltRearmAngleDeg, 0.01f)
+        assertEquals(23f, pushedUp.rightTiltAngleTriggerDeg, 0.01f)
+
+        val clamped = cfg.copy(
+            rightTiltSideSizePct = 15,
+            baselineRollOffsetDeg = 60f,
+        ).sanitized()
+        assertEquals(40, clamped.rightTiltSideSizePct)
+        assertEquals(30f, clamped.baselineRollOffsetDeg, 0.01f)
+        assertEquals(99, cfg.copy(rightTiltSideSizePct = 150).sanitized().rightTiltSideSizePct)
+    }
+
+    @Test
+    fun rightTiltLatch_staysParked_ignoresLookUp_andExitsOnSingleRightTilt() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = true,
+            lookAwayEnabled = true,
+            lookUpToggleEnabled = true,
+            rightTiltToggleEnabled = true,
+            rightTiltAngleTriggerDeg = 18f,
+            rightTiltRearmAngleDeg = 8f,
+            rightTiltTriggerDwellMs = 450,
+        )
+
+        detector.onPoseSample(0f, 0f, 0.75f, cfg, nowMs = 0L, rawRollDeg = 0f)
+
+        // Start tilting right toward shoulder (+24°) -> PENDING_RIGHT_TILT
+        val pending = detector.onPoseSample(0f, 0f, 0.75f, cfg, nowMs = 100L, rawRollDeg = 24f)
+        assertEquals(LookDownPhase.PENDING_RIGHT_TILT, pending.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, pending.action)
+
+        // Hold >= 450ms -> enters PARKED_RIGHT_TILT
+        val parked = detector.onPoseSample(0f, 0f, 0.75f, cfg, nowMs = 600L, rawRollDeg = 24f)
+        assertTrue(parked.lookUpParked)
+        assertEquals(ParkSource.RIGHT_TILT, parked.parkSource)
+        assertEquals(LookDownPhase.PARKED_RIGHT_TILT, parked.phase)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.EnterLookUpPark(0.75f, ParkSource.RIGHT_TILT),
+            parked.action,
+        )
+
+        // Staying tilted must NOT immediately toggle off
+        val stillTilted = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1500L, rawRollDeg = 24f)
+        assertEquals(ParkSource.RIGHT_TILT, stillTilted.parkSource)
+        assertEquals(LookDownPhase.PARKED_RIGHT_TILT, stillTilted.phase)
+
+        // Returning level keeps Right-Tilt park active and re-arms
+        val level = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1800L, rawRollDeg = 0f)
+        assertEquals(ParkSource.RIGHT_TILT, level.parkSource)
+        assertEquals(LookDownPhase.PARKED_RIGHT_TILT, level.phase)
+
+        // Reclining / looking UP must NOT accidentally exit Right-Tilt park, and down/away yield too
+        val lookUpWhileParked = detector.onPoseSample(30f, 0f, 0f, cfg, nowMs = 2000L, rawRollDeg = 0f)
+        assertEquals(ParkSource.RIGHT_TILT, lookUpWhileParked.parkSource)
+        assertEquals(LookDownPhase.PARKED_RIGHT_TILT, lookUpWhileParked.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, lookUpWhileParked.action)
+        val lookUpHeld = detector.onPoseSample(30f, 0f, 0f, cfg, nowMs = 2800L, rawRollDeg = 0f)
+        assertEquals(ParkSource.RIGHT_TILT, lookUpHeld.parkSource)
+
+        val downAwayWhileParked = detector.onPoseSample(-42f, 50f, 0f, cfg, nowMs = 3000L, rawRollDeg = 0f)
+        assertEquals(ParkSource.RIGHT_TILT, downAwayWhileParked.parkSource)
+        assertEquals(LookDownElectrochromicDetector.Action.None, downAwayWhileParked.action)
+
+        // Tilting right again exits park and restores saved voltage 0.75f
+        detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 3400L, rawRollDeg = 24f)
+        val exited = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 3900L, rawRollDeg = 24f)
+        assertFalse(exited.lookUpParked)
+        assertEquals(ParkSource.NONE, exited.parkSource)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, exited.phase)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(0.75f, writeFilm = true, source = ParkSource.RIGHT_TILT),
+            exited.action,
+        )
+    }
+
+    @Test
+    fun rightTiltDoubleTap_requiresTwoQuickTiltsToEnter_oneTiltToExit() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = false,
+            rightTiltToggleEnabled = true,
+            rightTiltDoubleTapEnabled = true,
+            rightTiltTriggerDwellMs = 450,
+        )
+
+        detector.onPoseSample(0f, 0f, 0.85f, cfg, nowMs = 0L, rawRollDeg = 0f)
+
+        // First right tilt arms confirmation window instead of parking immediately
+        detector.onPoseSample(0f, 0f, 0.85f, cfg, nowMs = 100L, rawRollDeg = 25f)
+        val firstDone = detector.onPoseSample(0f, 0f, 0.85f, cfg, nowMs = 600L, rawRollDeg = 25f)
+        assertFalse(firstDone.lookUpParked)
+        assertEquals(LookDownPhase.AWAITING_SECOND_RIGHT_TILT, firstDone.phase)
+
+        // Dip level to re-arm inside window
+        detector.onPoseSample(0f, 0f, 0.85f, cfg, nowMs = 1000L, rawRollDeg = 0f)
+
+        // Second quick right tilt confirms in <= 300ms
+        detector.onPoseSample(0f, 0f, 0.85f, cfg, nowMs = 1200L, rawRollDeg = 25f)
+        val parked = detector.onPoseSample(0f, 0f, 0.85f, cfg, nowMs = 1550L, rawRollDeg = 25f)
+        assertTrue(parked.lookUpParked)
+        assertEquals(ParkSource.RIGHT_TILT, parked.parkSource)
+        assertEquals(LookDownPhase.PARKED_RIGHT_TILT, parked.phase)
+
+        // Single right tilt exits park even when double-tap is enabled
+        detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1900L, rawRollDeg = 0f)
+        detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 2000L, rawRollDeg = 25f)
+        val exited = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 2500L, rawRollDeg = 25f)
+        assertFalse(exited.lookUpParked)
+        assertEquals(ParkSource.NONE, exited.parkSource)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(0.85f, writeFilm = true, source = ParkSource.RIGHT_TILT),
+            exited.action,
+        )
+    }
+
+    @Test
+    fun rightTilt_disableExitsOwnPark_leavesLookUpPark_andResumeWorks() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = false,
+            lookUpToggleEnabled = true,
+            rightTiltToggleEnabled = true,
+        )
+
+        // Park via Right-Tilt
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 0L, rawRollDeg = 0f)
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 100L, rawRollDeg = 24f)
+        assertEquals(
+            ParkSource.RIGHT_TILT,
+            detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 600L, rawRollDeg = 24f).parkSource,
+        )
+
+        // Disabling Look-Up must NOT exit Right-Tilt park
+        val lookUpOff = detector.onLookUpDisabled()
+        assertEquals(ParkSource.RIGHT_TILT, lookUpOff.parkSource)
+        assertEquals(LookDownElectrochromicDetector.Action.None, lookUpOff.action)
+
+        // Disabling Right-Tilt exits Right-Tilt park and restores tint
+        val rightTiltOff = detector.onRightTiltDisabled()
+        assertEquals(ParkSource.NONE, rightTiltOff.parkSource)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(1.0f, writeFilm = true, source = ParkSource.RIGHT_TILT),
+            rightTiltOff.action,
+        )
+
+        // Re-park via Right-Tilt and exit via manual resume (4-finger tap / Resume button path)
+        detector.onPoseSample(0f, 0f, 0.9f, cfg, nowMs = 800L, rawRollDeg = 0f)
+        detector.onPoseSample(0f, 0f, 0.9f, cfg, nowMs = 900L, rawRollDeg = 24f)
+        assertEquals(
+            ParkSource.RIGHT_TILT,
+            detector.onPoseSample(0f, 0f, 0.9f, cfg, nowMs = 1400L, rawRollDeg = 24f).parkSource,
+        )
+        val resumed = detector.resumeFromLookUpPark()
+        assertFalse(resumed.lookUpParked)
+        assertEquals(ParkSource.NONE, resumed.parkSource)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(0.9f, writeFilm = true, source = ParkSource.RIGHT_TILT),
+            resumed.action,
+        )
+    }
+
+    private fun quatAxisAngle(ax: Double, ay: Double, az: Double, angleRad: Double): FloatArray {
+        val half = angleRad / 2.0
+        val s = sin(half)
+        return floatArrayOf(cos(half).toFloat(), (ax * s).toFloat(), (ay * s).toFloat(), (az * s).toFloat())
+    }
+
+    private fun quatMul(a: FloatArray, b: FloatArray): FloatArray = floatArrayOf(
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    )
 }

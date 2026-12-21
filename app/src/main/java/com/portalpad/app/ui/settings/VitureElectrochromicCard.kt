@@ -74,6 +74,7 @@ import com.portalpad.app.ui.theme.PhoneTeal
 import com.portalpad.app.ui.theme.PhoneWarning
 import com.portalpad.app.viture.ClearTrigger
 import com.portalpad.app.viture.LookDownPhase
+import com.portalpad.app.viture.ParkSource
 import com.portalpad.app.viture.VitureConnectionStatus
 import com.portalpad.app.viture.VitureElectrochromicConfig
 import com.portalpad.app.viture.VitureRuntimeState
@@ -191,6 +192,38 @@ internal fun VitureElectrochromicSectionCard(
             onLookUpTriggerDwellChange = { ms ->
                 controller.updateConfig { it.copy(lookUpTriggerDwellMs = ms) }
             },
+            onRightTiltToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(rightTiltToggleEnabled = enabled) }
+            },
+            onRightTiltCornerChange = { corner ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(rightTiltSideCorner = corner) }
+            },
+            onRightTiltSizeChange = { pct ->
+                controller.updateConfig { it.copy(rightTiltSideSizePct = pct) }
+            },
+            onRightTiltMuteToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(rightTiltMuteEnabled = enabled) }
+            },
+            onRightTiltDoubleTapToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(rightTiltDoubleTapEnabled = enabled) }
+            },
+            onRightTiltFourFingerTapToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(rightTiltFourFingerTapEnabled = enabled) }
+            },
+            onRightTiltTriggerAngleChange = { deg ->
+                controller.updateConfig { it.withRightTiltTriggerAngle(deg) }
+            },
+            onRightTiltRearmAngleChange = { deg ->
+                controller.updateConfig { it.withRightTiltRearmAngle(deg) }
+            },
+            onRightTiltTriggerDwellChange = { ms ->
+                controller.updateConfig { it.copy(rightTiltTriggerDwellMs = ms) }
+            },
             onResumeFromLookUp = {
                 app.injector.buzz(longPress = false)
                 controller.resumeFromLookUpPark()
@@ -238,6 +271,15 @@ internal fun VitureElectrochromicCardBody(
     onLookUpTriggerAngleChange: (Float) -> Unit = {},
     onLookUpRearmAngleChange: (Float) -> Unit = {},
     onLookUpTriggerDwellChange: (Int) -> Unit = {},
+    onRightTiltToggle: (Boolean) -> Unit = {},
+    onRightTiltCornerChange: (SideCorner) -> Unit = {},
+    onRightTiltSizeChange: (Int) -> Unit = {},
+    onRightTiltMuteToggle: (Boolean) -> Unit = {},
+    onRightTiltDoubleTapToggle: (Boolean) -> Unit = {},
+    onRightTiltFourFingerTapToggle: (Boolean) -> Unit = {},
+    onRightTiltTriggerAngleChange: (Float) -> Unit = {},
+    onRightTiltRearmAngleChange: (Float) -> Unit = {},
+    onRightTiltTriggerDwellChange: (Int) -> Unit = {},
     onResumeFromLookUp: () -> Unit = {},
     onCalibrateStraightAhead: () -> Unit,
     onResetCalibration: () -> Unit,
@@ -308,7 +350,7 @@ internal fun VitureElectrochromicCardBody(
     // ── Paused (glasses button / tint off) notice ──────────────────────────
     if (state.supportsElectrochromic &&
         (state.lookDownPhase == LookDownPhase.PAUSED_TINT_OFF || state.tintManuallyOff) &&
-        (cleanCfg.autoClearEnabled || cleanCfg.lookAwayEnabled || cleanCfg.lookUpToggleEnabled)
+        (cleanCfg.autoClearEnabled || cleanCfg.lookAwayEnabled || cleanCfg.lookUpToggleEnabled || cleanCfg.rightTiltToggleEnabled)
     ) {
         Row(
             modifier = Modifier
@@ -584,20 +626,42 @@ internal fun VitureElectrochromicCardBody(
         onResumeNow = onResumeFromLookUp,
     )
 
+    // ── Right-Tilt Pause & Dock (Head Roll Latch Toggle) ──────────────────
+    VitureRightTiltSectionBlock(
+        config = cleanCfg,
+        state = state,
+        onToggle = onRightTiltToggle,
+        onCornerChange = onRightTiltCornerChange,
+        onSizeChange = onRightTiltSizeChange,
+        onMuteToggle = onRightTiltMuteToggle,
+        onDoubleTapToggle = onRightTiltDoubleTapToggle,
+        onFourFingerTapToggle = onRightTiltFourFingerTapToggle,
+        onTriggerAngleChange = onRightTiltTriggerAngleChange,
+        onRearmAngleChange = onRightTiltRearmAngleChange,
+        onTriggerDwellChange = onRightTiltTriggerDwellChange,
+        onResumeNow = onResumeFromLookUp,
+    )
+
     // ── Baseline posture & heading calibration ─────────────────────────────
     val canCalibrate = state.imuActive &&
-        (state.smoothedRawElevationDeg != null || state.smoothedRawYawDeg != null)
+        (state.smoothedRawElevationDeg != null || state.smoothedRawYawDeg != null || state.smoothedRawRollDeg != null)
     val offsetLabel = formatSignedDeg(cleanCfg.baselinePitchOffsetDeg)
+    val rollOffsetLabel = formatSignedDeg(cleanCfg.baselineRollOffsetDeg)
+    val baselineParts = buildList {
+        add("Pitch baseline: $offsetLabel")
+        if (cleanCfg.rightTiltToggleEnabled) {
+            add("Roll: $rollOffsetLabel")
+        }
+        if (cleanCfg.lookAwayEnabled) {
+            add("Yaw center: ${state.yawCenterOffsetDeg?.let { "set" } ?: "auto on first pose"}")
+        }
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = if (cleanCfg.lookAwayEnabled) {
-                "Pitch baseline: $offsetLabel · Yaw center: ${state.yawCenterOffsetDeg?.let { "set" } ?: "auto on first pose"}"
-            } else {
-                "Straight-ahead baseline: $offsetLabel"
-            },
+            text = baselineParts.joinToString(" · "),
             color = PhoneOnSurfaceMuted,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -631,7 +695,9 @@ internal fun VitureElectrochromicCardBody(
 
             OutlinedButton(
                 onClick = onResetCalibration,
-                enabled = cleanCfg.baselinePitchOffsetDeg != 0f || state.yawCenterOffsetDeg != null,
+                enabled = cleanCfg.baselinePitchOffsetDeg != 0f ||
+                    cleanCfg.baselineRollOffsetDeg != 0f ||
+                    state.yawCenterOffsetDeg != null,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -877,7 +943,10 @@ private fun ViturePitchHorizonCard(
         LookDownPhase.PENDING_LOOK_UP -> "Holding Look-Up…"
         LookDownPhase.AWAITING_SECOND_LOOK_UP -> "Look up again…"
         LookDownPhase.PARKED_LOOK_UP -> "Parked — Look Up"
-        LookDownPhase.IDLE -> if (config.autoClearEnabled || config.lookAwayEnabled || config.lookUpToggleEnabled) {
+        LookDownPhase.PENDING_RIGHT_TILT -> "Holding Right-Tilt…"
+        LookDownPhase.AWAITING_SECOND_RIGHT_TILT -> "Tilt right again…"
+        LookDownPhase.PARKED_RIGHT_TILT -> "Parked — Right Tilt"
+        LookDownPhase.IDLE -> if (config.autoClearEnabled || config.lookAwayEnabled || config.lookUpToggleEnabled || config.rightTiltToggleEnabled) {
             "Waiting for IMU"
         } else {
             "Auto-clear paused"
@@ -890,10 +959,13 @@ private fun ViturePitchHorizonCard(
         LookDownPhase.PENDING_RESTORE,
         LookDownPhase.PENDING_LOOK_UP,
         LookDownPhase.AWAITING_SECOND_LOOK_UP,
+        LookDownPhase.PENDING_RIGHT_TILT,
+        LookDownPhase.AWAITING_SECOND_RIGHT_TILT,
         -> PhoneWarning
         LookDownPhase.CLEARED_LOOKING_DOWN,
         LookDownPhase.CLEARED_LOOKING_AWAY,
         LookDownPhase.PARKED_LOOK_UP,
+        LookDownPhase.PARKED_RIGHT_TILT,
         -> PhoneTeal
         LookDownPhase.IDLE -> PhoneOnSurfaceDim
     }
@@ -1094,6 +1166,7 @@ private fun VitureLookUpSectionBlock(
     onTriggerDwellChange: (Int) -> Unit,
     onResumeNow: () -> Unit,
 ) {
+    val isLookUpParkedHere = state.lookUpParked && state.parkSource != ParkSource.RIGHT_TILT
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1102,7 +1175,7 @@ private fun VitureLookUpSectionBlock(
             .border(
                 width = 1.dp,
                 color = when {
-                    state.lookUpParked -> PhoneTeal.copy(alpha = 0.65f)
+                    isLookUpParkedHere -> PhoneTeal.copy(alpha = 0.65f)
                     config.lookUpToggleEnabled -> PhonePrimary.copy(alpha = 0.55f)
                     else -> PhonePrimaryDim.copy(alpha = 0.35f)
                 },
@@ -1124,7 +1197,7 @@ private fun VitureLookUpSectionBlock(
                 imageVector = Icons.Default.ArrowUpward,
                 contentDescription = null,
                 tint = when {
-                    state.lookUpParked -> PhoneTeal
+                    isLookUpParkedHere -> PhoneTeal
                     config.lookUpToggleEnabled -> PhonePrimaryBright
                     else -> PhoneOnSurfaceDim
                 },
@@ -1200,9 +1273,9 @@ private fun VitureLookUpSectionBlock(
             )
         }
 
-        AnimatedVisibility(visible = config.lookUpToggleEnabled || config.lookUpFourFingerTapEnabled || state.lookUpParked) {
+        AnimatedVisibility(visible = config.lookUpToggleEnabled || config.lookUpFourFingerTapEnabled || isLookUpParkedHere) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (state.lookUpParked) {
+                if (isLookUpParkedHere) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1487,7 +1560,7 @@ private fun SideModeDockControlsBlock(
 }
 
 @Composable
-private fun SideModeCornerGrid(
+internal fun SideModeCornerGrid(
     selectedCorner: SideCorner,
     testTagPrefix: String,
     onCornerChange: (SideCorner) -> Unit,
@@ -1556,7 +1629,7 @@ private fun LookUpCornerChip(
     }
 }
 
-private fun lookUpCornerLabel(corner: SideCorner): String = when (corner) {
+internal fun lookUpCornerLabel(corner: SideCorner): String = when (corner) {
     SideCorner.TL -> "TL"
     SideCorner.TC -> "TC"
     SideCorner.TR -> "TR"
@@ -1740,7 +1813,7 @@ private fun VitureYawHeadingGauge(
 }
 
 @Composable
-private fun LabeledSettingSlider(
+internal fun LabeledSettingSlider(
     label: String,
     valueLabel: String,
     value: Float,
@@ -1785,7 +1858,7 @@ private fun vitureSliderColors() = SliderDefaults.colors(
     inactiveTrackColor = PhoneSurfaceElevated,
 )
 
-private fun formatSignedDeg(value: Float): String {
+internal fun formatSignedDeg(value: Float): String {
     val rounded = value.roundToInt()
     return if (rounded > 0) "+${rounded}°" else "${rounded}°"
 }

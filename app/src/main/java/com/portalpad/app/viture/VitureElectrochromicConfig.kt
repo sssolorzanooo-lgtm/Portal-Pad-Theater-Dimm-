@@ -22,6 +22,8 @@ data class VitureElectrochromicConfig(
     val lookUpDwellMs: Int = DEFAULT_LOOK_UP_DWELL_MS,
     /** User-calibrated straight-ahead raw elevation offset in degrees. */
     val baselinePitchOffsetDeg: Float = 0f,
+    /** User-calibrated straight-ahead raw roll offset in degrees. */
+    val baselineRollOffsetDeg: Float = 0f,
     /** Opt-in: clear tint when turning head left or right away from center. */
     val lookAwayEnabled: Boolean = false,
     /** Absolute horizontal yaw turn from center required to trigger Look-Away clear (deg). */
@@ -50,6 +52,24 @@ data class VitureElectrochromicConfig(
     val lookUpDoubleTapEnabled: Boolean = false,
     /** Allow a 4-finger trackpad / air mouse tap to toggle Look-Up Pause & Dock (default on). */
     val lookUpFourFingerTapEnabled: Boolean = true,
+    /** Opt-in: latch gesture on right-shoulder head roll (clears tint, pauses media, parks in Side Mode). */
+    val rightTiltToggleEnabled: Boolean = false,
+    /** Relative right-shoulder roll required to trigger Right-Tilt toggle (positive deg). */
+    val rightTiltAngleTriggerDeg: Float = DEFAULT_LOOK_UP_TRIGGER_ANGLE_DEG,
+    /** Relative roll user must return below before another Right-Tilt toggle can fire. */
+    val rightTiltRearmAngleDeg: Float = DEFAULT_LOOK_UP_REARM_ANGLE_DEG,
+    /** Time head must remain tilted right before toggling Right-Tilt mode. */
+    val rightTiltTriggerDwellMs: Int = DEFAULT_LOOK_UP_TRIGGER_DWELL_MS,
+    /** Target Side Mode corner while parked in Right-Tilt mode (defaults to Top Center). */
+    val rightTiltSideCorner: SideCorner = SideCorner.TC,
+    /** Target Side Mode size percentage while parked in Right-Tilt mode (40–99%, default 50%). */
+    val rightTiltSideSizePct: Int = DEFAULT_LOOK_UP_SIDE_SIZE_PCT,
+    /** Opt-in: mute audio while parked in Right-Tilt mode and restore on exit (default off). */
+    val rightTiltMuteEnabled: Boolean = false,
+    /** Opt-in: require two quick right-shoulder tilts within the window to activate Right-Tilt park. */
+    val rightTiltDoubleTapEnabled: Boolean = false,
+    /** Allow a 4-finger trackpad / air mouse tap to exit Right-Tilt Pause & Dock (default on). */
+    val rightTiltFourFingerTapEnabled: Boolean = true,
     /** Opt-in: dock screen into Side Mode while Look-Down auto-clear is active (default off). */
     val lookDownSideModeEnabled: Boolean = false,
     /** Target Side Mode corner while Look-Down auto-clear is active (defaults to Top Center). */
@@ -83,12 +103,21 @@ data class VitureElectrochromicConfig(
             MIN_LOOK_UP_REARM_ANGLE_DEG,
             (upTrigger - MIN_HYSTERESIS_DEG).coerceAtLeast(MIN_LOOK_UP_REARM_ANGLE_DEG),
         )
+        val rightTiltTrigger = rightTiltAngleTriggerDeg.coerceIn(
+            MIN_LOOK_UP_TRIGGER_ANGLE_DEG,
+            MAX_LOOK_UP_TRIGGER_ANGLE_DEG,
+        )
+        val rightTiltRearm = rightTiltRearmAngleDeg.coerceIn(
+            MIN_LOOK_UP_REARM_ANGLE_DEG,
+            (rightTiltTrigger - MIN_HYSTERESIS_DEG).coerceAtLeast(MIN_LOOK_UP_REARM_ANGLE_DEG),
+        )
         return copy(
             lookDownAngleDeg = down,
             lookUpAngleDeg = up,
             lookDownDwellMs = lookDownDwellMs.coerceIn(MIN_LOOK_DOWN_DWELL_MS, MAX_LOOK_DOWN_DWELL_MS),
             lookUpDwellMs = lookUpDwellMs.coerceIn(MIN_LOOK_UP_DWELL_MS, MAX_LOOK_UP_DWELL_MS),
             baselinePitchOffsetDeg = baselinePitchOffsetDeg.coerceIn(MIN_BASELINE_DEG, MAX_BASELINE_DEG),
+            baselineRollOffsetDeg = baselineRollOffsetDeg.coerceIn(MIN_BASELINE_DEG, MAX_BASELINE_DEG),
             lookAwayAngleDeg = away,
             lookAwayRestoreAngleDeg = awayRestore,
             lookAwayDwellMs = lookAwayDwellMs.coerceIn(MIN_LOOK_AWAY_DWELL_MS, MAX_LOOK_AWAY_DWELL_MS),
@@ -103,6 +132,13 @@ data class VitureElectrochromicConfig(
                 MAX_LOOK_UP_TRIGGER_DWELL_MS,
             ),
             lookUpSideSizePct = lookUpSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
+            rightTiltAngleTriggerDeg = rightTiltTrigger,
+            rightTiltRearmAngleDeg = rightTiltRearm,
+            rightTiltTriggerDwellMs = rightTiltTriggerDwellMs.coerceIn(
+                MIN_LOOK_UP_TRIGGER_DWELL_MS,
+                MAX_LOOK_UP_TRIGGER_DWELL_MS,
+            ),
+            rightTiltSideSizePct = rightTiltSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
             lookDownSideSizePct = lookDownSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
             lookAwaySideSizePct = lookAwaySideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
         )
@@ -174,6 +210,28 @@ data class VitureElectrochromicConfig(
         ).sanitized()
     }
 
+    /** Convenience updater for right-tilt trigger angle that pulls re-arm angle down if needed. */
+    fun withRightTiltTriggerAngle(newTriggerDeg: Float): VitureElectrochromicConfig {
+        val clampedTrigger = newTriggerDeg.coerceIn(MIN_LOOK_UP_TRIGGER_ANGLE_DEG, MAX_LOOK_UP_TRIGGER_ANGLE_DEG)
+        val maxRearm = (clampedTrigger - MIN_HYSTERESIS_DEG).coerceAtLeast(MIN_LOOK_UP_REARM_ANGLE_DEG)
+        val adjustedRearm = if (rightTiltRearmAngleDeg > maxRearm) maxRearm else rightTiltRearmAngleDeg
+        return copy(
+            rightTiltAngleTriggerDeg = clampedTrigger,
+            rightTiltRearmAngleDeg = adjustedRearm,
+        ).sanitized()
+    }
+
+    /** Convenience updater for right-tilt re-arm angle that pushes trigger angle up if needed. */
+    fun withRightTiltRearmAngle(newRearmDeg: Float): VitureElectrochromicConfig {
+        val clampedRearm = newRearmDeg.coerceIn(MIN_LOOK_UP_REARM_ANGLE_DEG, MAX_LOOK_UP_REARM_ANGLE_DEG)
+        val minTrigger = (clampedRearm + MIN_HYSTERESIS_DEG).coerceAtMost(MAX_LOOK_UP_TRIGGER_ANGLE_DEG)
+        val adjustedTrigger = if (rightTiltAngleTriggerDeg < minTrigger) minTrigger else rightTiltAngleTriggerDeg
+        return copy(
+            rightTiltAngleTriggerDeg = adjustedTrigger,
+            rightTiltRearmAngleDeg = clampedRearm,
+        ).sanitized()
+    }
+
     companion object {
         const val DEFAULT_LOOK_DOWN_ANGLE_DEG = -35f
         const val DEFAULT_LOOK_UP_ANGLE_DEG = -14f
@@ -236,6 +294,15 @@ enum class LookDownPhase {
     PENDING_LOOK_UP,
     AWAITING_SECOND_LOOK_UP,
     PARKED_LOOK_UP,
+    PENDING_RIGHT_TILT,
+    AWAITING_SECOND_RIGHT_TILT,
+    PARKED_RIGHT_TILT,
+}
+
+enum class ParkSource {
+    NONE,
+    LOOK_UP,
+    RIGHT_TILT,
 }
 
 enum class ClearTrigger {
@@ -267,10 +334,13 @@ data class VitureRuntimeState(
     val smoothedRawYawDeg: Float? = null,
     val relativeYawDeg: Float? = null,
     val yawCenterOffsetDeg: Float? = null,
+    val smoothedRawRollDeg: Float? = null,
+    val relativeRollDeg: Float? = null,
     val lookDownPhase: LookDownPhase = LookDownPhase.IDLE,
     val clearTrigger: ClearTrigger = ClearTrigger.NONE,
     val tintManuallyOff: Boolean = false,
     val lookUpParked: Boolean = false,
+    val parkSource: ParkSource = ParkSource.NONE,
     val dwellProgress: Float = 0f,
     val imuActive: Boolean = false,
     val sdkAvailable: Boolean = true,
