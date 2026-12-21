@@ -1,5 +1,6 @@
 package com.portalpad.app
 
+import com.portalpad.app.data.SideCorner
 import com.portalpad.app.viture.ClearTrigger
 import com.portalpad.app.viture.LookDownElectrochromicDetector
 import com.portalpad.app.viture.LookDownPhase
@@ -458,5 +459,287 @@ class VitureElectrochromicTest {
         val ignoredWhileOff = detector.onPoseSample(-45f, 0f, 0f, cfg, nowMs = 3000L)
         assertEquals(LookDownPhase.PAUSED_TINT_OFF, ignoredWhileOff.phase)
         assertEquals(LookDownElectrochromicDetector.Action.None, ignoredWhileOff.action)
+    }
+
+    @Test
+    fun lookUpDefaults_andHysteresisUpdaters() {
+        val cfg = VitureElectrochromicConfig()
+        assertFalse(cfg.lookUpToggleEnabled)
+        assertEquals(18f, cfg.lookUpAngleTriggerDeg, 0.01f)
+        assertEquals(8f, cfg.lookUpRearmAngleDeg, 0.01f)
+        assertEquals(450, cfg.lookUpTriggerDwellMs)
+        assertEquals(SideCorner.TC, cfg.lookUpSideCorner)
+        assertEquals(50, cfg.lookUpSideSizePct)
+        assertFalse(cfg.lookUpMuteEnabled)
+
+        val pulledDown = cfg.withLookUpTriggerAngle(12f)
+        assertEquals(12f, pulledDown.lookUpAngleTriggerDeg, 0.01f)
+        assertEquals(4f, pulledDown.lookUpRearmAngleDeg, 0.01f)
+
+        val pushedUp = cfg.withLookUpRearmAngle(15f)
+        assertEquals(15f, pushedUp.lookUpRearmAngleDeg, 0.01f)
+        assertEquals(23f, pushedUp.lookUpAngleTriggerDeg, 0.01f)
+
+        val clampedSize = cfg.copy(lookUpSideSizePct = 10).sanitized()
+        assertEquals(40, clampedSize.lookUpSideSizePct)
+        assertEquals(99, cfg.copy(lookUpSideSizePct = 120).sanitized().lookUpSideSizePct)
+    }
+
+    @Test
+    fun lookUpLatch_staysParkedStraight_requiresRearm_andYieldsDownAway() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = true,
+            lookAwayEnabled = true,
+            lookUpToggleEnabled = true,
+            lookUpAngleTriggerDeg = 18f,
+            lookUpRearmAngleDeg = 8f,
+            lookUpTriggerDwellMs = 450,
+        )
+
+        detector.onPoseSample(0f, 0f, 0.75f, cfg, nowMs = 0L)
+
+        // Start looking up (+22°) -> PENDING_LOOK_UP
+        val pending = detector.onPoseSample(22f, 0f, 0.75f, cfg, nowMs = 100L)
+        assertEquals(LookDownPhase.PENDING_LOOK_UP, pending.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, pending.action)
+
+        // Hold for >= 450 ms -> enters park & saves 0.75f
+        val parked = detector.onPoseSample(22f, 0f, 0.75f, cfg, nowMs = 600L)
+        assertTrue(parked.lookUpParked)
+        assertEquals(LookDownPhase.PARKED_LOOK_UP, parked.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.EnterLookUpPark(0.75f), parked.action)
+
+        // Staying above re-arm (+22°) must NOT immediately toggle back off
+        val stillUp = detector.onPoseSample(22f, 0f, 0f, cfg, nowMs = 1500L)
+        assertTrue(stillUp.lookUpParked)
+        assertEquals(LookDownPhase.PARKED_LOOK_UP, stillUp.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, stillUp.action)
+
+        // Returning straight ahead (0°) keeps parked mode active AND re-arms
+        val straight = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 2000L)
+        assertTrue(straight.lookUpParked)
+        assertEquals(LookDownPhase.PARKED_LOOK_UP, straight.phase)
+
+        // While parked, Look-Down & Look-Away must yield completely
+        val downWhileParked = detector.onPoseSample(-42f, 50f, 0f, cfg, nowMs = 3000L)
+        assertTrue(downWhileParked.lookUpParked)
+        assertEquals(LookDownPhase.PARKED_LOOK_UP, downWhileParked.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, downWhileParked.action)
+
+        // Second armed Look-Up exits park and restores saved voltage 0.75f
+        detector.onPoseSample(22f, 0f, 0f, cfg, nowMs = 3500L)
+        val exited = detector.onPoseSample(22f, 0f, 0f, cfg, nowMs = 4000L)
+        assertFalse(exited.lookUpParked)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, exited.phase)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(targetVoltage = 0.75f, writeFilm = true),
+            exited.action,
+        )
+    }
+
+    @Test
+    fun lookUp_pausesOnManualTintOff_andHonorsManualTintOnWhileParked() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(autoClearEnabled = false, lookUpToggleEnabled = true)
+
+        // Manual tint OFF pauses Look-Up completely
+        val off = detector.onManualFilmChanged(0f)
+        assertTrue(off.tintManuallyOff)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, off.phase)
+
+        val ignored = detector.onPoseSample(30f, 0f, 0f, cfg, nowMs = 1000L)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, ignored.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, ignored.action)
+
+        // Turning tint back ON resumes gesture
+        detector.onManualFilmChanged(1.0f)
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 1200L)
+        detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 1300L)
+        val parked = detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 1800L)
+        assertTrue(parked.lookUpParked)
+
+        // Turning tint ON manually while parked exits park layout without overwriting manual tint
+        val manualOn = detector.onManualFilmChanged(0.6f)
+        assertFalse(manualOn.lookUpParked)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(targetVoltage = 0.6f, writeFilm = false),
+            manualOn.action,
+        )
+    }
+
+    @Test
+    fun lookUp_disableAndResumeExitParkCleanly() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(autoClearEnabled = false, lookUpToggleEnabled = true)
+
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 0L)
+        detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 100L)
+        val parked = detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 600L)
+        assertTrue(parked.lookUpParked)
+
+        val disabledExit = detector.onLookUpDisabled()
+        assertFalse(disabledExit.lookUpParked)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(targetVoltage = 1.0f, writeFilm = true),
+            disabledExit.action,
+        )
+
+        // Re-park and test manual one-tap Resume
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 800L)
+        detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 900L)
+        assertTrue(detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 1400L).lookUpParked)
+
+        val resumed = detector.resumeFromLookUpPark()
+        assertFalse(resumed.lookUpParked)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(targetVoltage = 1.0f, writeFilm = true),
+            resumed.action,
+        )
+    }
+
+    @Test
+    fun sideModeDefaults_forLookDownAndLookAway_andClamping() {
+        val cfg = VitureElectrochromicConfig()
+        assertFalse(cfg.lookDownSideModeEnabled)
+        assertEquals(SideCorner.TC, cfg.lookDownSideCorner)
+        assertEquals(50, cfg.lookDownSideSizePct)
+        assertFalse(cfg.lookAwaySideModeEnabled)
+        assertEquals(SideCorner.TC, cfg.lookAwaySideCorner)
+        assertEquals(50, cfg.lookAwaySideSizePct)
+        assertFalse(cfg.lookUpDoubleTapEnabled)
+
+        val clamped = cfg.copy(
+            lookDownSideSizePct = 5,
+            lookAwaySideSizePct = 150,
+        ).sanitized()
+        assertEquals(40, clamped.lookDownSideSizePct)
+        assertEquals(99, clamped.lookAwaySideSizePct)
+    }
+
+    @Test
+    fun lookUpDoubleTap_requiresTwoQuickGlancesToEnter_oneGlanceToExit() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = false,
+            lookUpToggleEnabled = true,
+            lookUpDoubleTapEnabled = true,
+            lookUpAngleTriggerDeg = 18f,
+            lookUpRearmAngleDeg = 8f,
+            lookUpTriggerDwellMs = 450,
+        )
+
+        detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 0L)
+
+        // First upward glance completes -> AWAITING_SECOND_LOOK_UP (must NOT park yet)
+        detector.onPoseSample(24f, 0f, 0.8f, cfg, nowMs = 100L)
+        val firstDone = detector.onPoseSample(24f, 0f, 0.8f, cfg, nowMs = 600L)
+        assertFalse(firstDone.lookUpParked)
+        assertEquals(LookDownPhase.AWAITING_SECOND_LOOK_UP, firstDone.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, firstDone.action)
+
+        // Holding up without dipping below re-arm must NOT count as a second glance
+        val stillUp = detector.onPoseSample(24f, 0f, 0.8f, cfg, nowMs = 1000L)
+        assertFalse(stillUp.lookUpParked)
+        assertEquals(LookDownPhase.AWAITING_SECOND_LOOK_UP, stillUp.phase)
+
+        // Dip back level to re-arm inside window
+        val rearmed = detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 1200L)
+        assertFalse(rearmed.lookUpParked)
+        assertEquals(LookDownPhase.AWAITING_SECOND_LOOK_UP, rearmed.phase)
+
+        // Second quick glance starts within window and confirms in <= 300ms
+        detector.onPoseSample(24f, 0f, 0.8f, cfg, nowMs = 1400L)
+        val parked = detector.onPoseSample(24f, 0f, 0.8f, cfg, nowMs = 1750L)
+        assertTrue(parked.lookUpParked)
+        assertEquals(LookDownPhase.PARKED_LOOK_UP, parked.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.EnterLookUpPark(0.8f), parked.action)
+
+        // Exit requires only a SINGLE look-up even when double-tap is enabled
+        detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 2000L)
+        detector.onPoseSample(24f, 0f, 0f, cfg, nowMs = 2100L)
+        val exited = detector.onPoseSample(24f, 0f, 0f, cfg, nowMs = 2600L)
+        assertFalse(exited.lookUpParked)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, exited.phase)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(targetVoltage = 0.8f, writeFilm = true),
+            exited.action,
+        )
+    }
+
+    @Test
+    fun lookUpDoubleTap_windowExpiresAndClearsOnSettingToggleOrTintOff() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = false,
+            lookUpToggleEnabled = true,
+            lookUpDoubleTapEnabled = true,
+            lookUpTriggerDwellMs = 450,
+        )
+
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 0L)
+        detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 100L)
+        assertEquals(
+            LookDownPhase.AWAITING_SECOND_LOOK_UP,
+            detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 600L).phase,
+        )
+
+        // Return level and let window expire (> 1800ms after 600ms)
+        val expired = detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 2600L)
+        assertFalse(expired.lookUpParked)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, expired.phase)
+
+        // Re-arm window, then verify toggling double-tap clears pending phase cleanly
+        detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 2700L)
+        assertEquals(
+            LookDownPhase.AWAITING_SECOND_LOOK_UP,
+            detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 3200L).phase,
+        )
+        val settingChanged = detector.onLookUpDoubleTapSettingChanged()
+        assertEquals(LookDownPhase.NORMAL_VIEWING, settingChanged.phase)
+
+        // Manual tint-off also clears pending double-tap window and enters PAUSED_TINT_OFF
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 3300L)
+        detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 3400L)
+        assertEquals(
+            LookDownPhase.AWAITING_SECOND_LOOK_UP,
+            detector.onPoseSample(25f, 0f, 1.0f, cfg, nowMs = 3900L).phase,
+        )
+        val tintOff = detector.onManualFilmChanged(0f)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, tintOff.phase)
+    }
+
+    @Test
+    fun fourFingerTap_defaultsOn_andManualParkWorksWithTintOnOrOff() {
+        val cfg = VitureElectrochromicConfig()
+        assertTrue(cfg.lookUpFourFingerTapEnabled)
+
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val entered = detector.enterLookUpParkManually(currentFilmVoltage = 0.75f)
+        assertTrue(entered.lookUpParked)
+        assertEquals(LookDownPhase.PARKED_LOOK_UP, entered.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.EnterLookUpPark(0.75f), entered.action)
+
+        val exited = detector.resumeFromLookUpPark()
+        assertFalse(exited.lookUpParked)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(targetVoltage = 0.75f, writeFilm = true),
+            exited.action,
+        )
+
+        // When tint is manually off, manual 4-finger park still enters parked state without writing tint on exit.
+        detector.onManualFilmChanged(0f)
+        val enteredTintOff = detector.enterLookUpParkManually(currentFilmVoltage = 0f)
+        assertTrue(enteredTintOff.lookUpParked)
+        assertEquals(LookDownPhase.PARKED_LOOK_UP, enteredTintOff.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.EnterLookUpPark(0f), enteredTintOff.action)
+
+        val exitedTintOff = detector.resumeFromLookUpPark()
+        assertFalse(exitedTintOff.lookUpParked)
+        assertEquals(LookDownPhase.PAUSED_TINT_OFF, exitedTintOff.phase)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ExitLookUpPark(targetVoltage = 0f, writeFilm = false),
+            exitedTintOff.action,
+        )
     }
 }

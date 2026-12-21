@@ -2146,6 +2146,17 @@ private fun TrackpadScreen(
                 }
             }
 
+            override fun onFourFingerTap() {
+                if (previewMode) {
+                    previewCursor?.showAction("4-finger tap: Toggle Look-Up Pause & Dock")
+                    return
+                }
+                if (app.vitureGlasses.toggleLookUpParkFromFourFingerTap()) {
+                    injector.notifyTouchpadOrAirMouseActive()
+                    injector.buzz(longPress = false)
+                }
+            }
+
             override fun onThreeFingerVolumeSwipeStart() {
                 if (previewMode) {
                     previewCursor?.showAction("3-finger volume swipe (preview)")

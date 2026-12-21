@@ -350,6 +350,107 @@ class MediaController(private val context: Context) {
         return audioManager.isStreamMute(stream) || audioManager.getStreamVolume(stream) == 0
     }
 
+    /** Captures current STREAM_MUSIC mute state and raw volume step without touching audio. */
+    fun captureMuteSnapshot(): Pair<Boolean, Int> = runCatching {
+        val stream = AudioManager.STREAM_MUSIC
+        val vol = audioManager.getStreamVolume(stream)
+        val muted = audioManager.isStreamMute(stream) || vol == 0
+        muted to vol
+    }.getOrDefault(false to -1)
+
+    /**
+     * Silently mutes or unmutes STREAM_MUSIC (flags = 0, no system volume panel).
+     * When unmuting, restores [restoreRawVolume] if positive.
+     */
+    fun setMutedSilent(muted: Boolean, restoreRawVolume: Int = -1) {
+        volumeExecutor.execute {
+            try {
+                val stream = AudioManager.STREAM_MUSIC
+                if (muted) {
+                    preMuteVolume = audioManager.getStreamVolume(stream)
+                    audioManager.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
+                } else {
+                    val max = audioManager.getStreamMaxVolume(stream).coerceAtLeast(1)
+                    val target = when {
+                        restoreRawVolume > 0 -> restoreRawVolume
+                        preMuteVolume > 0 -> preMuteVolume
+                        else -> (max / 2).coerceAtLeast(1)
+                    }
+                    audioManager.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0)
+                    audioManager.setStreamVolume(stream, target.coerceIn(0, max), 0)
+                    preMuteVolume = -1
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "setMutedSilent($muted) failed", t)
+            }
+        }
+    }
+
+    /**
+     * Pauses only currently playing/buffering external media sessions and returns
+     * the exact list of package names paused so callers can resume only those later.
+     */
+    fun pausePlayingSessions(): List<String> {
+        if (!hasNotificationAccess) {
+            return if (runCatching { audioManager.isMusicActive }.getOrDefault(false)) {
+                if (sendViaBroadcast(KeyEvent.KEYCODE_MEDIA_PAUSE)) {
+                    listOf(BLIND_MEDIA_SENTINEL)
+                } else {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+        }
+        val own = context.packageName
+        val paused = mutableListOf<String>()
+        val sessions = runCatching {
+            mediaSessionManager.getActiveSessions(listenerComponent)
+        }.getOrDefault(emptyList())
+        for (session in sessions) {
+            val pkg = session.packageName
+            if (pkg == own || pkg.startsWith("com.portalpad")) continue
+            val st = session.playbackState ?: continue
+            if (!isActivePlaybackState(st.state)) continue
+            val actions = st.actions
+            val sent = runCatching {
+                val useToggle =
+                    (actions and android.media.session.PlaybackState.ACTION_PAUSE) == 0L &&
+                        (actions and android.media.session.PlaybackState.ACTION_PLAY_PAUSE) != 0L
+                if (useToggle) {
+                    val now = SystemClock.uptimeMillis()
+                    session.dispatchMediaButtonEvent(
+                        KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0),
+                    )
+                    session.dispatchMediaButtonEvent(
+                        KeyEvent(now, now + 20L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0),
+                    )
+                } else {
+                    session.transportControls.pause()
+                }
+                true
+            }.getOrDefault(false)
+            if (sent && pkg !in paused) {
+                paused += pkg
+            }
+        }
+        return paused
+    }
+
+    /** Resumes only the packages returned by a prior [pausePlayingSessions] call. */
+    fun resumePausedSessions(packages: List<String>) {
+        if (packages.isEmpty()) return
+        mediaExecutor.execute {
+            for (pkg in packages.distinct()) {
+                if (pkg == BLIND_MEDIA_SENTINEL) {
+                    sendViaBroadcast(KeyEvent.KEYCODE_MEDIA_PLAY)
+                } else {
+                    resumePackagePlayback(pkg)
+                }
+            }
+        }
+    }
+
     // ─────────────────────────── media keys (no Shizuku needed) ───────────────────
 
     fun playPause() {
@@ -952,6 +1053,7 @@ class MediaController(private val context: Context) {
         /** Relative skip distance for the Fast-forward / Rewind buttons. */
         private const val SKIP_MS = 10_000L
         private const val VERIFY_DELAY_MS = 200L
+        private const val BLIND_MEDIA_SENTINEL = "__portalpad_blind_media__"
 
         private fun isActivePlaybackState(state: Int?): Boolean =
             state == android.media.session.PlaybackState.STATE_PLAYING ||

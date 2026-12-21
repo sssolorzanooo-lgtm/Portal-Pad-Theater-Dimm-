@@ -22,11 +22,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.PauseCircleOutline
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.portalpad.app.PortalPadApp
+import com.portalpad.app.data.SideCorner
 import com.portalpad.app.ui.theme.PhoneOnSurface
 import com.portalpad.app.ui.theme.PhoneOnSurfaceDim
 import com.portalpad.app.ui.theme.PhoneOnSurfaceMuted
@@ -132,6 +137,64 @@ internal fun VitureElectrochromicSectionCard(
             onLookAwayRestoreDwellChange = { ms ->
                 controller.updateConfig { it.copy(lookAwayRestoreDwellMs = ms) }
             },
+            onLookUpToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookUpToggleEnabled = enabled) }
+            },
+            onLookUpCornerChange = { corner ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookUpSideCorner = corner) }
+            },
+            onLookUpSizeChange = { pct ->
+                controller.updateConfig { it.copy(lookUpSideSizePct = pct) }
+            },
+            onLookUpMuteToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookUpMuteEnabled = enabled) }
+            },
+            onLookUpDoubleTapToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookUpDoubleTapEnabled = enabled) }
+            },
+            onLookUpFourFingerTapToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookUpFourFingerTapEnabled = enabled) }
+            },
+            onLookDownSideModeToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookDownSideModeEnabled = enabled) }
+            },
+            onLookDownSideCornerChange = { corner ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookDownSideCorner = corner) }
+            },
+            onLookDownSideSizeChange = { pct ->
+                controller.updateConfig { it.copy(lookDownSideSizePct = pct) }
+            },
+            onLookAwaySideModeToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookAwaySideModeEnabled = enabled) }
+            },
+            onLookAwaySideCornerChange = { corner ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookAwaySideCorner = corner) }
+            },
+            onLookAwaySideSizeChange = { pct ->
+                controller.updateConfig { it.copy(lookAwaySideSizePct = pct) }
+            },
+            onLookUpTriggerAngleChange = { deg ->
+                controller.updateConfig { it.withLookUpTriggerAngle(deg) }
+            },
+            onLookUpRearmAngleChange = { deg ->
+                controller.updateConfig { it.withLookUpRearmAngle(deg) }
+            },
+            onLookUpTriggerDwellChange = { ms ->
+                controller.updateConfig { it.copy(lookUpTriggerDwellMs = ms) }
+            },
+            onResumeFromLookUp = {
+                app.injector.buzz(longPress = false)
+                controller.resumeFromLookUpPark()
+            },
             onCalibrateStraightAhead = {
                 app.injector.buzz(longPress = false)
                 controller.calibrateStraightAhead()
@@ -160,6 +223,22 @@ internal fun VitureElectrochromicCardBody(
     onLookAwayRestoreAngleChange: (Float) -> Unit,
     onLookAwayDwellChange: (Int) -> Unit,
     onLookAwayRestoreDwellChange: (Int) -> Unit,
+    onLookUpToggle: (Boolean) -> Unit = {},
+    onLookUpCornerChange: (SideCorner) -> Unit = {},
+    onLookUpSizeChange: (Int) -> Unit = {},
+    onLookUpMuteToggle: (Boolean) -> Unit = {},
+    onLookUpDoubleTapToggle: (Boolean) -> Unit = {},
+    onLookUpFourFingerTapToggle: (Boolean) -> Unit = {},
+    onLookDownSideModeToggle: (Boolean) -> Unit = {},
+    onLookDownSideCornerChange: (SideCorner) -> Unit = {},
+    onLookDownSideSizeChange: (Int) -> Unit = {},
+    onLookAwaySideModeToggle: (Boolean) -> Unit = {},
+    onLookAwaySideCornerChange: (SideCorner) -> Unit = {},
+    onLookAwaySideSizeChange: (Int) -> Unit = {},
+    onLookUpTriggerAngleChange: (Float) -> Unit = {},
+    onLookUpRearmAngleChange: (Float) -> Unit = {},
+    onLookUpTriggerDwellChange: (Int) -> Unit = {},
+    onResumeFromLookUp: () -> Unit = {},
     onCalibrateStraightAhead: () -> Unit,
     onResetCalibration: () -> Unit,
 ) {
@@ -229,7 +308,7 @@ internal fun VitureElectrochromicCardBody(
     // ── Paused (glasses button / tint off) notice ──────────────────────────
     if (state.supportsElectrochromic &&
         (state.lookDownPhase == LookDownPhase.PAUSED_TINT_OFF || state.tintManuallyOff) &&
-        (cleanCfg.autoClearEnabled || cleanCfg.lookAwayEnabled)
+        (cleanCfg.autoClearEnabled || cleanCfg.lookAwayEnabled || cleanCfg.lookUpToggleEnabled)
     ) {
         Row(
             modifier = Modifier
@@ -356,6 +435,18 @@ internal fun VitureElectrochromicCardBody(
             onValueChange = { onLookUpDwellChange((it / 50f).roundToInt() * 50) },
             testTag = "viture_look_up_dwell_slider",
         )
+
+        SideModeDockControlsBlock(
+            title = "Dock screen in Side Mode",
+            subtitle = "Shrinks and parks the screen while looking down, then restores your previous layout and Theater Mode.",
+            enabled = cleanCfg.lookDownSideModeEnabled,
+            corner = cleanCfg.lookDownSideCorner,
+            sizePct = cleanCfg.lookDownSideSizePct,
+            testTagPrefix = "viture_look_down_side_mode",
+            onToggle = onLookDownSideModeToggle,
+            onCornerChange = onLookDownSideCornerChange,
+            onSizeChange = onLookDownSideSizeChange,
+        )
     }
 
     // ── Look-Away (Left / Right Turn) ──────────────────────────────────────
@@ -456,6 +547,18 @@ internal fun VitureElectrochromicCardBody(
                     testTag = "viture_look_away_restore_dwell_slider",
                 )
 
+                SideModeDockControlsBlock(
+                    title = "Dock screen in Side Mode",
+                    subtitle = "Shrinks and parks the screen while looking away, then restores your previous layout and Theater Mode.",
+                    enabled = cleanCfg.lookAwaySideModeEnabled,
+                    corner = cleanCfg.lookAwaySideCorner,
+                    sizePct = cleanCfg.lookAwaySideSizePct,
+                    testTagPrefix = "viture_look_away_side_mode",
+                    onToggle = onLookAwaySideModeToggle,
+                    onCornerChange = onLookAwaySideCornerChange,
+                    onSizeChange = onLookAwaySideSizeChange,
+                )
+
                 Text(
                     text = "Stays cleared until you look back near center. Tap Calibrate straight below if you shift your chair or seating direction.",
                     color = PhoneOnSurfaceDim,
@@ -464,6 +567,22 @@ internal fun VitureElectrochromicCardBody(
             }
         }
     }
+
+    // ── Look-Up Pause & Dock (Latch Toggle) ────────────────────────────────
+    VitureLookUpSectionBlock(
+        config = cleanCfg,
+        state = state,
+        onToggle = onLookUpToggle,
+        onCornerChange = onLookUpCornerChange,
+        onSizeChange = onLookUpSizeChange,
+        onMuteToggle = onLookUpMuteToggle,
+        onDoubleTapToggle = onLookUpDoubleTapToggle,
+        onFourFingerTapToggle = onLookUpFourFingerTapToggle,
+        onTriggerAngleChange = onLookUpTriggerAngleChange,
+        onRearmAngleChange = onLookUpRearmAngleChange,
+        onTriggerDwellChange = onLookUpTriggerDwellChange,
+        onResumeNow = onResumeFromLookUp,
+    )
 
     // ── Baseline posture & heading calibration ─────────────────────────────
     val canCalibrate = state.imuActive &&
@@ -755,23 +874,33 @@ private fun ViturePitchHorizonCard(
         }
         LookDownPhase.CLEARED_LOOKING_AWAY -> "Cleared — Looking Away"
         LookDownPhase.PENDING_RESTORE -> "Holding Restore…"
-        LookDownPhase.IDLE -> if (config.autoClearEnabled || config.lookAwayEnabled) "Waiting for IMU" else "Auto-clear paused"
+        LookDownPhase.PENDING_LOOK_UP -> "Holding Look-Up…"
+        LookDownPhase.AWAITING_SECOND_LOOK_UP -> "Look up again…"
+        LookDownPhase.PARKED_LOOK_UP -> "Parked — Look Up"
+        LookDownPhase.IDLE -> if (config.autoClearEnabled || config.lookAwayEnabled || config.lookUpToggleEnabled) {
+            "Waiting for IMU"
+        } else {
+            "Auto-clear paused"
+        }
     }
     val phaseColor = when (state.lookDownPhase) {
         LookDownPhase.NORMAL_VIEWING -> PhoneSuccess
         LookDownPhase.PAUSED_TINT_OFF,
         LookDownPhase.PENDING_CLEAR,
         LookDownPhase.PENDING_RESTORE,
+        LookDownPhase.PENDING_LOOK_UP,
+        LookDownPhase.AWAITING_SECOND_LOOK_UP,
         -> PhoneWarning
         LookDownPhase.CLEARED_LOOKING_DOWN,
         LookDownPhase.CLEARED_LOOKING_AWAY,
+        LookDownPhase.PARKED_LOOK_UP,
         -> PhoneTeal
         LookDownPhase.IDLE -> PhoneOnSurfaceDim
     }
 
     val relDeg = state.relativeElevationDeg
     val minAxis = -60f
-    val maxAxis = 20f
+    val maxAxis = if (config.lookUpToggleEnabled) 45f else 20f
     val span = maxAxis - minAxis
 
     val targetMarkerFraction = if (relDeg != null) {
@@ -819,6 +948,7 @@ private fun ViturePitchHorizonCard(
         val gaugeClearColor = PhoneTeal
         val gaugeBandColor = PhoneWarning
         val gaugeNormalColor = PhoneSuccess
+        val gaugeLookUpColor = PhonePrimaryBright
         val gaugeInactiveDot = PhoneOnSurfaceDim
         val gaugeInactiveInner = PhoneSurfaceVariant
         val gaugeActiveOuter = PhoneOnSurface
@@ -836,6 +966,7 @@ private fun ViturePitchHorizonCard(
 
             val downFrac = ((config.lookDownAngleDeg - minAxis) / span).coerceIn(0f, 1f)
             val upFrac = ((config.lookUpAngleDeg - minAxis) / span).coerceIn(0f, 1f)
+            val lookUpTriggerFrac = ((config.lookUpAngleTriggerDeg - minAxis) / span).coerceIn(0f, 1f)
 
             drawRoundRect(
                 color = gaugeTrackColor,
@@ -860,6 +991,14 @@ private fun ViturePitchHorizonCard(
                 size = Size(w * (1f - upFrac), trackH),
                 cornerRadius = r,
             )
+            if (config.lookUpToggleEnabled) {
+                drawRoundRect(
+                    color = gaugeLookUpColor.copy(alpha = 0.45f),
+                    topLeft = Offset(w * lookUpTriggerFrac, trackTop),
+                    size = Size(w * (1f - lookUpTriggerFrac), trackH),
+                    cornerRadius = r,
+                )
+            }
             drawLine(
                 color = gaugeClearColor,
                 start = Offset(w * downFrac, 1.dp.toPx()),
@@ -874,6 +1013,15 @@ private fun ViturePitchHorizonCard(
                 strokeWidth = 2.dp.toPx(),
                 cap = StrokeCap.Round,
             )
+            if (config.lookUpToggleEnabled) {
+                drawLine(
+                    color = gaugeLookUpColor,
+                    start = Offset(w * lookUpTriggerFrac, 1.dp.toPx()),
+                    end = Offset(w * lookUpTriggerFrac, h - 1.dp.toPx()),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
 
             val markerX = (w * animatedMarker).coerceIn(4.dp.toPx(), w - 4.dp.toPx())
             drawCircle(
@@ -898,19 +1046,25 @@ private fun ViturePitchHorizonCard(
                 style = MaterialTheme.typography.labelSmall,
             )
             Text(
-                text = "Clear ≤ ${config.lookDownAngleDeg.roundToInt()}° · Restore ≥ ${config.lookUpAngleDeg.roundToInt()}°",
+                text = if (config.lookUpToggleEnabled) {
+                    "Clear ≤ ${config.lookDownAngleDeg.roundToInt()}° · Up ≥ +${config.lookUpAngleTriggerDeg.roundToInt()}°"
+                } else {
+                    "Clear ≤ ${config.lookDownAngleDeg.roundToInt()}° · Restore ≥ ${config.lookUpAngleDeg.roundToInt()}°"
+                },
                 color = PhoneOnSurfaceDim,
                 style = MaterialTheme.typography.labelSmall,
             )
             Text(
-                text = "+20°",
-                color = PhoneSuccess,
+                text = if (config.lookUpToggleEnabled) "+45°" else "+20°",
+                color = if (config.lookUpToggleEnabled) PhonePrimaryBright else PhoneSuccess,
                 style = MaterialTheme.typography.labelSmall,
             )
         }
 
         if (state.lookDownPhase == LookDownPhase.PENDING_CLEAR ||
-            state.lookDownPhase == LookDownPhase.PENDING_RESTORE
+            state.lookDownPhase == LookDownPhase.PENDING_RESTORE ||
+            state.lookDownPhase == LookDownPhase.PENDING_LOOK_UP ||
+            state.lookDownPhase == LookDownPhase.AWAITING_SECOND_LOOK_UP
         ) {
             LinearProgressIndicator(
                 progress = { state.dwellProgress.coerceIn(0f, 1f) },
@@ -923,6 +1077,492 @@ private fun ViturePitchHorizonCard(
             )
         }
     }
+}
+
+@Composable
+private fun VitureLookUpSectionBlock(
+    config: VitureElectrochromicConfig,
+    state: VitureRuntimeState,
+    onToggle: (Boolean) -> Unit,
+    onCornerChange: (SideCorner) -> Unit,
+    onSizeChange: (Int) -> Unit,
+    onMuteToggle: (Boolean) -> Unit,
+    onDoubleTapToggle: (Boolean) -> Unit,
+    onFourFingerTapToggle: (Boolean) -> Unit,
+    onTriggerAngleChange: (Float) -> Unit,
+    onRearmAngleChange: (Float) -> Unit,
+    onTriggerDwellChange: (Int) -> Unit,
+    onResumeNow: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(PhoneSurfaceElevated.copy(alpha = 0.55f))
+            .border(
+                width = 1.dp,
+                color = when {
+                    state.lookUpParked -> PhoneTeal.copy(alpha = 0.65f)
+                    config.lookUpToggleEnabled -> PhonePrimary.copy(alpha = 0.55f)
+                    else -> PhonePrimaryDim.copy(alpha = 0.35f)
+                },
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { onToggle(!config.lookUpToggleEnabled) }
+                .testTag("viture_look_up_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.ArrowUpward,
+                contentDescription = null,
+                tint = when {
+                    state.lookUpParked -> PhoneTeal
+                    config.lookUpToggleEnabled -> PhonePrimaryBright
+                    else -> PhoneOnSurfaceDim
+                },
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Look-Up Pause & Dock",
+                    color = PhoneOnSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Pause media, clear lens tint, and dock the screen using head tilt or a 4-finger tap.",
+                    color = PhoneOnSurfaceMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Switch(
+                checked = config.lookUpToggleEnabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PhoneOnSurface,
+                    checkedTrackColor = PhonePrimary,
+                    uncheckedThumbColor = PhoneOnSurfaceMuted,
+                    uncheckedTrackColor = PhoneSurfaceVariant,
+                ),
+                modifier = Modifier.testTag("viture_look_up_switch"),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(PhoneSurfaceVariant.copy(alpha = 0.65f))
+                .clickable { onFourFingerTapToggle(!config.lookUpFourFingerTapEnabled) }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("viture_look_up_four_finger_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.TouchApp,
+                contentDescription = null,
+                tint = if (config.lookUpFourFingerTapEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "4-finger trackpad / air mouse tap",
+                    color = PhoneOnSurface,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Tap with 4 fingers to activate or exit the same Pause, Clear & Dock mode.",
+                    color = PhoneOnSurfaceDim,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Switch(
+                checked = config.lookUpFourFingerTapEnabled,
+                onCheckedChange = onFourFingerTapToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PhoneOnSurface,
+                    checkedTrackColor = PhonePrimary,
+                    uncheckedThumbColor = PhoneOnSurfaceMuted,
+                    uncheckedTrackColor = PhoneSurfaceElevated,
+                ),
+                modifier = Modifier.testTag("viture_look_up_four_finger_switch"),
+            )
+        }
+
+        AnimatedVisibility(visible = config.lookUpToggleEnabled || config.lookUpFourFingerTapEnabled || state.lookUpParked) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (state.lookUpParked) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(PhoneTeal.copy(alpha = 0.14f))
+                            .border(1.dp, PhoneTeal.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("viture_look_up_parked_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(PhoneTeal),
+                        )
+                        Text(
+                            text = "Parked in ${lookUpCornerLabel(config.lookUpSideCorner)} at ${config.lookUpSideSizePct}% — look up again to resume.",
+                            color = PhoneTeal,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = onResumeNow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("viture_look_up_resume_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Resume now",
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Resume",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
+                // Side Mode target position selector (2 rows x 3 chips for 48dp+ touch targets)
+                Text(
+                    text = "Docked position",
+                    color = PhoneOnSurfaceMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                )
+                SideModeCornerGrid(
+                    selectedCorner = config.lookUpSideCorner,
+                    testTagPrefix = "viture_look_up_corner",
+                    onCornerChange = onCornerChange,
+                )
+
+                LabeledSettingSlider(
+                    label = "Docked screen size",
+                    valueLabel = "${config.lookUpSideSizePct}%",
+                    value = config.lookUpSideSizePct.toFloat(),
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_SIDE_SIZE_PCT.toFloat()..VitureElectrochromicConfig.MAX_LOOK_UP_SIDE_SIZE_PCT.toFloat(),
+                    onValueChange = { onSizeChange(it.roundToInt()) },
+                    testTag = "viture_look_up_size_slider",
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PhoneSurfaceVariant.copy(alpha = 0.65f))
+                        .clickable { onMuteToggle(!config.lookUpMuteEnabled) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("viture_look_up_mute_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeOff,
+                        contentDescription = null,
+                        tint = if (config.lookUpMuteEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Mute audio while parked",
+                            color = PhoneOnSurface,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Unmutes automatically when you resume.",
+                            color = PhoneOnSurfaceDim,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    Switch(
+                        checked = config.lookUpMuteEnabled,
+                        onCheckedChange = onMuteToggle,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = PhoneOnSurface,
+                            checkedTrackColor = PhonePrimary,
+                            uncheckedThumbColor = PhoneOnSurfaceMuted,
+                            uncheckedTrackColor = PhoneSurfaceElevated,
+                        ),
+                        modifier = Modifier.testTag("viture_look_up_mute_switch"),
+                    )
+                }
+
+                AnimatedVisibility(visible = config.lookUpToggleEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(PhoneSurfaceVariant.copy(alpha = 0.65f))
+                                .clickable { onDoubleTapToggle(!config.lookUpDoubleTapEnabled) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("viture_look_up_double_tap_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowUpward,
+                                contentDescription = null,
+                                tint = if (config.lookUpDoubleTapEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Require two quick look-ups",
+                                    color = PhoneOnSurface,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Prevents chair reclining from triggering Look-Up. One look-up or a 4-finger tap exits.",
+                                    color = PhoneOnSurfaceDim,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                            Switch(
+                                checked = config.lookUpDoubleTapEnabled,
+                                onCheckedChange = onDoubleTapToggle,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = PhoneOnSurface,
+                                    checkedTrackColor = PhonePrimary,
+                                    uncheckedThumbColor = PhoneOnSurfaceMuted,
+                                    uncheckedTrackColor = PhoneSurfaceElevated,
+                                ),
+                                modifier = Modifier.testTag("viture_look_up_double_tap_switch"),
+                            )
+                        }
+
+                        LabeledSettingSlider(
+                            label = "Look-up trigger angle",
+                            valueLabel = "+${config.lookUpAngleTriggerDeg.roundToInt()}°",
+                            value = config.lookUpAngleTriggerDeg,
+                            valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_TRIGGER_ANGLE_DEG..VitureElectrochromicConfig.MAX_LOOK_UP_TRIGGER_ANGLE_DEG,
+                            onValueChange = onTriggerAngleChange,
+                            testTag = "viture_look_up_trigger_angle_slider",
+                        )
+
+                        LabeledSettingSlider(
+                            label = "Re-arm angle",
+                            valueLabel = "+${config.lookUpRearmAngleDeg.roundToInt()}°",
+                            value = config.lookUpRearmAngleDeg,
+                            valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_REARM_ANGLE_DEG..VitureElectrochromicConfig.MAX_LOOK_UP_REARM_ANGLE_DEG,
+                            onValueChange = onRearmAngleChange,
+                            testTag = "viture_look_up_rearm_angle_slider",
+                        )
+
+                        LabeledSettingSlider(
+                            label = "Look-up hold delay",
+                            valueLabel = "${config.lookUpTriggerDwellMs} ms",
+                            value = config.lookUpTriggerDwellMs.toFloat(),
+                            valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_TRIGGER_DWELL_MS.toFloat()..VitureElectrochromicConfig.MAX_LOOK_UP_TRIGGER_DWELL_MS.toFloat(),
+                            onValueChange = { onTriggerDwellChange((it / 50f).roundToInt() * 50) },
+                            testTag = "viture_look_up_trigger_dwell_slider",
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Only resumes media that Look-Up paused, and restores Theater Mode if it was active. Manually turning lens tint off pauses head-tilt Look-Up.",
+                    color = PhoneOnSurfaceDim,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SideModeDockControlsBlock(
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    corner: SideCorner,
+    sizePct: Int,
+    testTagPrefix: String,
+    onToggle: (Boolean) -> Unit,
+    onCornerChange: (SideCorner) -> Unit,
+    onSizeChange: (Int) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(PhoneSurfaceVariant.copy(alpha = 0.55f))
+            .border(
+                width = 1.dp,
+                color = if (enabled) PhonePrimary.copy(alpha = 0.45f) else PhonePrimaryDim.copy(alpha = 0.25f),
+                shape = RoundedCornerShape(12.dp),
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { onToggle(!enabled) }
+                .testTag("${testTagPrefix}_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = PhoneOnSurface,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = subtitle,
+                    color = PhoneOnSurfaceDim,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PhoneOnSurface,
+                    checkedTrackColor = PhonePrimary,
+                    uncheckedThumbColor = PhoneOnSurfaceMuted,
+                    uncheckedTrackColor = PhoneSurfaceElevated,
+                ),
+                modifier = Modifier.testTag("${testTagPrefix}_switch"),
+            )
+        }
+
+        AnimatedVisibility(visible = enabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Docked position",
+                    color = PhoneOnSurfaceMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                )
+                SideModeCornerGrid(
+                    selectedCorner = corner,
+                    testTagPrefix = "${testTagPrefix}_corner",
+                    onCornerChange = onCornerChange,
+                )
+                LabeledSettingSlider(
+                    label = "Docked screen size",
+                    valueLabel = "$sizePct%",
+                    value = sizePct.toFloat(),
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_SIDE_SIZE_PCT.toFloat()..VitureElectrochromicConfig.MAX_LOOK_UP_SIDE_SIZE_PCT.toFloat(),
+                    onValueChange = { onSizeChange(it.roundToInt()) },
+                    testTag = "${testTagPrefix}_size_slider",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SideModeCornerGrid(
+    selectedCorner: SideCorner,
+    testTagPrefix: String,
+    onCornerChange: (SideCorner) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(SideCorner.TL, SideCorner.TC, SideCorner.TR).forEach { corner ->
+                LookUpCornerChip(
+                    corner = corner,
+                    selected = selectedCorner == corner,
+                    onClick = { onCornerChange(corner) },
+                    testTag = "${testTagPrefix}_${corner.name.lowercase()}",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(SideCorner.CENTER, SideCorner.BL, SideCorner.BR).forEach { corner ->
+                LookUpCornerChip(
+                    corner = corner,
+                    selected = selectedCorner == corner,
+                    onClick = { onCornerChange(corner) },
+                    testTag = "${testTagPrefix}_${corner.name.lowercase()}",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LookUpCornerChip(
+    corner: SideCorner,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val label = lookUpCornerLabel(corner)
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) PhonePrimary.copy(alpha = 0.24f) else PhoneSurfaceVariant)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) PhonePrimary else PhonePrimaryDim.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) PhoneOnSurface else PhoneOnSurfaceMuted,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        )
+    }
+}
+
+private fun lookUpCornerLabel(corner: SideCorner): String = when (corner) {
+    SideCorner.TL -> "TL"
+    SideCorner.TC -> "TC"
+    SideCorner.TR -> "TR"
+    SideCorner.CENTER -> "C"
+    SideCorner.BL -> "BL"
+    SideCorner.BR -> "BR"
 }
 
 @Composable

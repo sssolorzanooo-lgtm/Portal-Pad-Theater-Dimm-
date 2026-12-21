@@ -394,6 +394,7 @@ interface GestureSink {
     fun onPinch(scale: Float)
     fun onThreeFingerSwipe(dx: Float, dy: Float)
     fun onThreeFingerTap() {}
+    fun onFourFingerTap() {}
     fun onThreeFingerVolumeSwipeStart() {}
     fun onThreeFingerVolumeSwipeStep(up: Boolean) {}
     fun onThreeFingerVolumeSwipeEnd(autoFadeAfterFlick: Boolean) {}
@@ -543,6 +544,14 @@ internal class GestureRecognizer(
     private var swipeSeekSeconds = 0
     private var swipeStartedAtMs = 0L
 
+    // 4-finger tap state (used to dismiss active Look-Up park without firing 1/2/3-finger taps)
+    private var fourFingerStart: Offset = Offset.Zero
+    private var fourFingerStartTime: Long = 0
+    private var fourFingerStartIds: List<Long> = emptyList()
+    private var fourFingerStartPositions: List<Offset>? = null
+    private var fourFingerMoved = false
+    private var suppressLowerTapAfterFour = false
+
     private var lastPointerCount = 0
 
     /** When a drag ends, this stamps the time. Subsequent quick taps within
@@ -613,6 +622,8 @@ internal class GestureRecognizer(
     private val threeFingerSwipeThresholdPx = maxOf(48f, 24f * densityScale)
     private val threeFingerVolumeStepPx = 28f * densityScale
     private val threeFingerSeekStepPx = 42f * densityScale
+    private val fourFingerTapTimeoutMs = 450L
+    private val fourFingerTapSlopPx = 22f * densityScale
     // Minimum per-frame movement to actually emit onMove. Avoids sending a
     // flood of zero-motion hover events when the finger is steady.
     private val motionEpsilonPx = 0.5f * densityScale
@@ -736,7 +747,11 @@ internal class GestureRecognizer(
         if (lastPointerCount == 2 && count != 2 && twoFingerStartPositions != null) {
             if (count < 2) {
                 val elapsed = clockMs() - twoFingerStartTime
-                if (!suppressTwoFingerTapAfterThree && !twoFingerMoved && elapsed < twoFingerTapTimeoutMs) {
+                if (!suppressTwoFingerTapAfterThree &&
+                    !suppressLowerTapAfterFour &&
+                    !twoFingerMoved &&
+                    elapsed < twoFingerTapTimeoutMs
+                ) {
                     sink.onSecondaryTap()
                 } else if (pinchLatched) {
                     sink.onPinchEnd()
@@ -745,6 +760,10 @@ internal class GestureRecognizer(
                 sink.onPinchEnd()
             }
             resetTwoFingerState()
+        }
+        if (lastPointerCount == 3 && count > 3) {
+            suppressTwoFingerTapAfterThree = true
+            resetThreeFingerState()
         }
         // Transition: 3-finger gesture ended (finish scrub volume/seek, or fire 3-finger tap, or reset swipe).
         if (lastPointerCount == 3 && count < 3) {
@@ -790,6 +809,7 @@ internal class GestureRecognizer(
                 }
                 ThreeFingerSwipeScrubMode.NONE -> {
                     if (threeFingerTapEnabled() &&
+                        !suppressLowerTapAfterFour &&
                         threeFingerStartPositions != null &&
                         !threeFingerTapSuppressedByPriorMove &&
                         !threeFingerMoved &&
@@ -803,15 +823,41 @@ internal class GestureRecognizer(
             resetThreeFingerState()
         }
 
+        // Transition: 4-finger gesture ended (fire clean 4-finger tap and suppress lower-finger taps on lift).
+        if (lastPointerCount == 4 && count < 4) {
+            suppressLowerTapAfterFour = true
+            suppressTwoFingerTapAfterThree = true
+            val elapsed = clockMs() - fourFingerStartTime
+            if (!fourFingerMoved && fourFingerStartPositions != null) {
+                val startPts = fourFingerStartPositions!!
+                for (i in fourFingerStartIds.indices) {
+                    val c = changes.firstOrNull { it.id.value == fourFingerStartIds[i] } ?: continue
+                    if (i < startPts.size &&
+                        hypot(c.position.x - startPts[i].x, c.position.y - startPts[i].y) > fourFingerTapSlopPx
+                    ) {
+                        fourFingerMoved = true
+                        break
+                    }
+                }
+            }
+            if (fourFingerStartPositions != null && !fourFingerMoved && elapsed < fourFingerTapTimeoutMs) {
+                sink.onFourFingerTap()
+            }
+            resetFourFingerState()
+        }
+
         if (count == 0) {
             suppressTwoFingerTapAfterThree = false
+            suppressLowerTapAfterFour = false
+            resetFourFingerState()
         }
 
         when (count) {
             1 -> handleOne(pressed[0])
             2 -> handleTwo(pressed)
             3 -> handleThree(pressed, priorMoved = priorOneFingerMoved || priorTwoFingerMoved)
-            else -> { /* idle */ }
+            4 -> handleFour(pressed)
+            else -> { /* 5+ idle */ }
         }
         lastPointerCount = count
     }
@@ -1192,5 +1238,45 @@ internal class GestureRecognizer(
         swipeLastStepCoord = 0f
         swipeSeekSeconds = 0
         swipeStartedAtMs = 0L
+    }
+
+    private fun handleFour(pressed: List<PointerInputChange>) {
+        suppressLowerTapAfterFour = true
+        val sorted = pressed.sortedBy { it.id.value }
+        val points = sorted.map { it.position }
+        val centroid = Offset(
+            x = points.sumOf { it.x.toDouble() }.toFloat() / points.size,
+            y = points.sumOf { it.y.toDouble() }.toFloat() / points.size,
+        )
+        if (fourFingerStartPositions == null) {
+            fourFingerStart = centroid
+            fourFingerStartTime = clockMs()
+            fourFingerStartIds = sorted.map { it.id.value }
+            fourFingerStartPositions = points
+            fourFingerMoved = false
+            return
+        }
+        val startPts = fourFingerStartPositions!!
+        if (!fourFingerMoved && startPts.size == points.size) {
+            for (i in points.indices) {
+                if (hypot(points[i].x - startPts[i].x, points[i].y - startPts[i].y) > fourFingerTapSlopPx) {
+                    fourFingerMoved = true
+                    break
+                }
+            }
+        }
+        if (!fourFingerMoved &&
+            hypot(centroid.x - fourFingerStart.x, centroid.y - fourFingerStart.y) > fourFingerTapSlopPx
+        ) {
+            fourFingerMoved = true
+        }
+    }
+
+    private fun resetFourFingerState() {
+        fourFingerStart = Offset.Zero
+        fourFingerStartTime = 0
+        fourFingerStartIds = emptyList()
+        fourFingerStartPositions = null
+        fourFingerMoved = false
     }
 }

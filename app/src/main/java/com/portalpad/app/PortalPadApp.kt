@@ -53,7 +53,7 @@ class PortalPadApp : Application() {
         com.portalpad.app.service.AudioRouteController(this, prefs, { activeBoundBackend }, appScope)
     }
 
-    /** VITURE USB glasses controller for live electrochromic tint & Look-Down Auto-Clear. */
+    /** VITURE USB glasses controller for live electrochromic tint & head-pose gestures. */
     val vitureGlasses by lazy {
         com.portalpad.app.viture.VitureGlassesController(
             context = this,
@@ -61,6 +61,7 @@ class PortalPadApp : Application() {
             scope = appScope,
             privilegedBackendProvider = { activeBoundBackend },
             privilegedModeActiveProvider = { currentAccessMode != AccessMode.NONE },
+            media = media,
         )
     }
 
