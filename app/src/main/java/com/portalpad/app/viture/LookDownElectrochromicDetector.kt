@@ -17,7 +17,11 @@ class LookDownElectrochromicDetector(
 ) {
     sealed interface Action {
         data object None : Action
-        data class ClearFilm(val savedVoltage: Float, val trigger: ClearTrigger) : Action
+        data class ClearFilm(
+            val savedVoltage: Float,
+            val trigger: ClearTrigger,
+            val lookAwayDirection: LookAwayDirection = LookAwayDirection.NONE,
+        ) : Action
         data class RestoreFilm(val targetVoltage: Float) : Action
         data class EnterLookUpPark(
             val savedVoltage: Float,
@@ -46,6 +50,7 @@ class LookDownElectrochromicDetector(
         val dwellProgress: Float,
         val savedVoltageBeforeClear: Float?,
         val action: Action,
+        val lookAwayDirection: LookAwayDirection = LookAwayDirection.NONE,
     )
 
     private var smoothedRawDeg: Float? = null
@@ -58,6 +63,7 @@ class LookDownElectrochromicDetector(
 
     private var phase: LookDownPhase = LookDownPhase.IDLE
     private var clearTrigger: ClearTrigger = ClearTrigger.NONE
+    private var lookAwayDirection: LookAwayDirection = LookAwayDirection.NONE
     private var tintManuallyOff: Boolean = false
     private var pitchClearStartMs: Long? = null
     private var yawClearStartMs: Long? = null
@@ -87,6 +93,7 @@ class LookDownElectrochromicDetector(
     val lastRelativeRollDeg: Float? get() = currentRelativeRollDeg
     val currentPhase: LookDownPhase get() = phase
     val currentClearTrigger: ClearTrigger get() = clearTrigger
+    val currentLookAwayDirection: LookAwayDirection get() = lookAwayDirection
     val isTintManuallyOff: Boolean get() = tintManuallyOff
     val isLookUpParked: Boolean get() = lookUpParked
     val currentParkSource: ParkSource get() = parkSource
@@ -102,6 +109,7 @@ class LookDownElectrochromicDetector(
         currentRelativeRollDeg = null
         phase = LookDownPhase.IDLE
         clearTrigger = ClearTrigger.NONE
+        lookAwayDirection = LookAwayDirection.NONE
         tintManuallyOff = false
         clearTimers()
         lastTriggerForRestore = ClearTrigger.NONE
@@ -122,6 +130,7 @@ class LookDownElectrochromicDetector(
             tintManuallyOff = true
             savedVoltage = null
             clearTrigger = ClearTrigger.NONE
+            lookAwayDirection = LookAwayDirection.NONE
             clearTimers()
             rearmPitchWhenSafe = false
             rearmYawWhenSafe = false
@@ -167,6 +176,7 @@ class LookDownElectrochromicDetector(
 
         parkSource = ParkSource.NONE
         clearTrigger = ClearTrigger.NONE
+        lookAwayDirection = LookAwayDirection.NONE
         lastTriggerForRestore = ClearTrigger.NONE
         savedVoltage = null
         clearTimers()
@@ -199,6 +209,7 @@ class LookDownElectrochromicDetector(
     fun revertFailedClear(): UpdateResult {
         savedVoltage = null
         clearTrigger = ClearTrigger.NONE
+        lookAwayDirection = LookAwayDirection.NONE
         lastTriggerForRestore = ClearTrigger.NONE
         clearTimers()
         phase = if (tintManuallyOff) LookDownPhase.PAUSED_TINT_OFF else LookDownPhase.NORMAL_VIEWING
@@ -237,6 +248,7 @@ class LookDownElectrochromicDetector(
             else -> Action.None
         }
         clearTrigger = ClearTrigger.NONE
+        lookAwayDirection = LookAwayDirection.NONE
         lastTriggerForRestore = ClearTrigger.NONE
         clearTimers()
         savedVoltage = null
@@ -288,6 +300,7 @@ class LookDownElectrochromicDetector(
         if (clearTrigger == ClearTrigger.LOOK_AWAY) {
             val restoreVoltage = savedVoltage?.takeIf { !tintManuallyOff && it > CLEAR_EPSILON }
             clearTrigger = ClearTrigger.NONE
+            lookAwayDirection = LookAwayDirection.NONE
             lastTriggerForRestore = ClearTrigger.NONE
             clearTimers()
             savedVoltage = null
@@ -295,6 +308,7 @@ class LookDownElectrochromicDetector(
             return snapshot(if (restoreVoltage != null) Action.RestoreFilm(restoreVoltage) else Action.None)
         } else if (clearTrigger == ClearTrigger.BOTH) {
             clearTrigger = ClearTrigger.LOOK_DOWN
+            lookAwayDirection = LookAwayDirection.NONE
             lastTriggerForRestore = ClearTrigger.LOOK_DOWN
             phase = LookDownPhase.CLEARED_LOOKING_DOWN
         }
@@ -398,6 +412,7 @@ class LookDownElectrochromicDetector(
         yawClearStartMs = null
         restoreStartMs = null
         clearTrigger = ClearTrigger.NONE
+        lookAwayDirection = LookAwayDirection.NONE
         lastTriggerForRestore = ClearTrigger.NONE
         savedVoltage = if (saveVoltage > CLEAR_EPSILON) saveVoltage else null
         dwellProgress = 1f
@@ -418,6 +433,7 @@ class LookDownElectrochromicDetector(
         rightTiltAwaitSecondUntilMs = null
         savedVoltage = null
         clearTrigger = ClearTrigger.NONE
+        lookAwayDirection = LookAwayDirection.NONE
         lastTriggerForRestore = ClearTrigger.NONE
         clearTimers()
         phase = if (tintManuallyOff) LookDownPhase.PAUSED_TINT_OFF else LookDownPhase.NORMAL_VIEWING
@@ -444,6 +460,7 @@ class LookDownElectrochromicDetector(
             tintManuallyOff = true
             savedVoltage = null
             clearTrigger = ClearTrigger.NONE
+            lookAwayDirection = LookAwayDirection.NONE
             lastTriggerForRestore = ClearTrigger.NONE
             clearTimers()
             parkSource = ParkSource.NONE
@@ -469,6 +486,7 @@ class LookDownElectrochromicDetector(
             tintManuallyOff = false
             savedVoltage = null
             clearTrigger = ClearTrigger.NONE
+            lookAwayDirection = LookAwayDirection.NONE
             lastTriggerForRestore = ClearTrigger.NONE
             clearTimers()
             parkSource = ParkSource.NONE
@@ -580,6 +598,7 @@ class LookDownElectrochromicDetector(
         if (tintManuallyOff) {
             phase = if (parkSource != ParkSource.NONE) parkedPhaseFor(parkSource) else LookDownPhase.PAUSED_TINT_OFF
             clearTrigger = ClearTrigger.NONE
+            lookAwayDirection = LookAwayDirection.NONE
             clearTimers()
             return snapshot(Action.None)
         }
@@ -600,6 +619,7 @@ class LookDownElectrochromicDetector(
             tintManuallyOff = true
             savedVoltage = null
             clearTrigger = ClearTrigger.NONE
+            lookAwayDirection = LookAwayDirection.NONE
             clearTimers()
             rearmPitchWhenSafe = false
             rearmYawWhenSafe = false
@@ -733,6 +753,7 @@ class LookDownElectrochromicDetector(
                         lookUpAwaitSecondUntilMs = null
                         savedVoltage = filmVoltage
                         clearTrigger = ClearTrigger.NONE
+                        lookAwayDirection = LookAwayDirection.NONE
                         lastTriggerForRestore = ClearTrigger.NONE
                         dwellProgress = 1f
                         phase = LookDownPhase.PARKED_LOOK_UP
@@ -772,6 +793,7 @@ class LookDownElectrochromicDetector(
                         rightTiltAwaitSecondUntilMs = null
                         savedVoltage = filmVoltage
                         clearTrigger = ClearTrigger.NONE
+                        lookAwayDirection = LookAwayDirection.NONE
                         lastTriggerForRestore = ClearTrigger.NONE
                         dwellProgress = 1f
                         phase = LookDownPhase.PARKED_RIGHT_TILT
@@ -827,7 +849,13 @@ class LookDownElectrochromicDetector(
                     down = pitchReady || downCandidate,
                     away = yawReady || awayCandidate,
                 )
+                val direction = if (trigger == ClearTrigger.LOOK_AWAY || trigger == ClearTrigger.BOTH) {
+                    if (relYaw < 0f) LookAwayDirection.LEFT else LookAwayDirection.RIGHT
+                } else {
+                    LookAwayDirection.NONE
+                }
                 clearTrigger = trigger
+                lookAwayDirection = direction
                 lastTriggerForRestore = trigger
                 savedVoltage = filmVoltage
                 pitchClearStartMs = null
@@ -835,7 +863,11 @@ class LookDownElectrochromicDetector(
                 restoreStartMs = null
                 dwellProgress = 1f
                 phase = clearedPhaseFor(trigger)
-                action = Action.ClearFilm(savedVoltage = filmVoltage, trigger = trigger)
+                action = Action.ClearFilm(
+                    savedVoltage = filmVoltage,
+                    trigger = trigger,
+                    lookAwayDirection = direction,
+                )
             } else if (downCandidate || awayCandidate) {
                 phase = LookDownPhase.PENDING_CLEAR
                 dwellProgress = maxOf(pitchProgress, yawProgress)
@@ -844,11 +876,16 @@ class LookDownElectrochromicDetector(
                 dwellProgress = 0f
             }
         } else {
-            // Currently cleared: keep trigger label updated for accurate UI feedback (ignoring disarmed axes).
+            // Currently cleared: keep trigger label & yaw direction updated for accurate docking/UI (ignoring disarmed axes).
             val activeNow = combineTrigger(down = downCandidate, away = awayCandidate)
             if (activeNow != ClearTrigger.NONE) {
                 clearTrigger = activeNow
                 lastTriggerForRestore = activeNow
+                if (awayCandidate) {
+                    lookAwayDirection = if (relYaw < 0f) LookAwayDirection.LEFT else LookAwayDirection.RIGHT
+                } else if (awaySafe) {
+                    lookAwayDirection = LookAwayDirection.NONE
+                }
             }
 
             val needPitchSafe = lastTriggerForRestore == ClearTrigger.LOOK_DOWN ||
@@ -873,6 +910,7 @@ class LookDownElectrochromicDetector(
                     val toRestore = savedVoltage
                     savedVoltage = null
                     clearTrigger = ClearTrigger.NONE
+                    lookAwayDirection = LookAwayDirection.NONE
                     lastTriggerForRestore = ClearTrigger.NONE
                     clearTimers()
                     phase = LookDownPhase.NORMAL_VIEWING
@@ -941,6 +979,7 @@ class LookDownElectrochromicDetector(
         dwellProgress = dwellProgress,
         savedVoltageBeforeClear = savedVoltage,
         action = action,
+        lookAwayDirection = lookAwayDirection,
     )
 
     companion object {

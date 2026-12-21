@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -75,6 +77,7 @@ import com.portalpad.app.ui.theme.PhoneSurfaceVariant
 import com.portalpad.app.ui.theme.PhoneTeal
 import com.portalpad.app.ui.theme.PhoneWarning
 import com.portalpad.app.viture.ClearTrigger
+import com.portalpad.app.viture.LookAwayDirection
 import com.portalpad.app.viture.LookDownPhase
 import com.portalpad.app.viture.ParkSource
 import com.portalpad.app.viture.VitureConnectionStatus
@@ -185,6 +188,24 @@ internal fun VitureElectrochromicSectionCard(
             onLookAwaySideSizeChange = { pct ->
                 controller.updateConfig { it.copy(lookAwaySideSizePct = pct) }
             },
+            onLookAwaySeparateSideModeToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookAwaySeparateLeftRightSideMode = enabled) }
+            },
+            onLookAwayLeftCornerChange = { corner ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookAwayLeftSideCorner = corner) }
+            },
+            onLookAwayLeftSizeChange = { pct ->
+                controller.updateConfig { it.copy(lookAwayLeftSideSizePct = pct) }
+            },
+            onLookAwayRightCornerChange = { corner ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(lookAwayRightSideCorner = corner) }
+            },
+            onLookAwayRightSizeChange = { pct ->
+                controller.updateConfig { it.copy(lookAwayRightSideSizePct = pct) }
+            },
             onLookUpTriggerAngleChange = { deg ->
                 controller.updateConfig { it.withLookUpTriggerAngle(deg) }
             },
@@ -278,6 +299,11 @@ internal fun VitureElectrochromicCardBody(
     onLookAwaySideModeToggle: (Boolean) -> Unit = {},
     onLookAwaySideCornerChange: (SideCorner) -> Unit = {},
     onLookAwaySideSizeChange: (Int) -> Unit = {},
+    onLookAwaySeparateSideModeToggle: (Boolean) -> Unit = {},
+    onLookAwayLeftCornerChange: (SideCorner) -> Unit = {},
+    onLookAwayLeftSizeChange: (Int) -> Unit = {},
+    onLookAwayRightCornerChange: (SideCorner) -> Unit = {},
+    onLookAwayRightSizeChange: (Int) -> Unit = {},
     onLookUpTriggerAngleChange: (Float) -> Unit = {},
     onLookUpRearmAngleChange: (Float) -> Unit = {},
     onLookUpTriggerDwellChange: (Int) -> Unit = {},
@@ -394,7 +420,11 @@ internal fun VitureElectrochromicCardBody(
     if (state.isTemporarilyCleared) {
         val restorePct = ((state.savedVoltageBeforeClear ?: 0f) * 100f).roundToInt()
         val reasonText = when (state.clearTrigger) {
-            ClearTrigger.LOOK_AWAY -> "looking away"
+            ClearTrigger.LOOK_AWAY -> when (state.lookAwayDirection) {
+                LookAwayDirection.LEFT -> "looking left"
+                LookAwayDirection.RIGHT -> "looking right"
+                LookAwayDirection.NONE -> "looking away"
+            }
             ClearTrigger.BOTH -> "looking down & away"
             ClearTrigger.LOOK_DOWN, ClearTrigger.NONE -> "looking down"
         }
@@ -601,16 +631,23 @@ internal fun VitureElectrochromicCardBody(
                     testTag = "viture_look_away_restore_dwell_slider",
                 )
 
-                SideModeDockControlsBlock(
-                    title = "Dock screen in Side Mode",
-                    subtitle = "Shrinks and parks the screen while looking away, then restores your previous layout and Theater Mode.",
+                LookAwaySideModeDockBlock(
                     enabled = cleanCfg.lookAwaySideModeEnabled,
-                    corner = cleanCfg.lookAwaySideCorner,
-                    sizePct = cleanCfg.lookAwaySideSizePct,
-                    testTagPrefix = "viture_look_away_side_mode",
+                    sharedCorner = cleanCfg.lookAwaySideCorner,
+                    sharedSizePct = cleanCfg.lookAwaySideSizePct,
+                    separateLeftRight = cleanCfg.lookAwaySeparateLeftRightSideMode,
+                    leftCorner = cleanCfg.lookAwayLeftSideCorner,
+                    leftSizePct = cleanCfg.lookAwayLeftSideSizePct,
+                    rightCorner = cleanCfg.lookAwayRightSideCorner,
+                    rightSizePct = cleanCfg.lookAwayRightSideSizePct,
                     onToggle = onLookAwaySideModeToggle,
-                    onCornerChange = onLookAwaySideCornerChange,
-                    onSizeChange = onLookAwaySideSizeChange,
+                    onSharedCornerChange = onLookAwaySideCornerChange,
+                    onSharedSizeChange = onLookAwaySideSizeChange,
+                    onSeparateLeftRightToggle = onLookAwaySeparateSideModeToggle,
+                    onLeftCornerChange = onLookAwayLeftCornerChange,
+                    onLeftSizeChange = onLookAwayLeftSizeChange,
+                    onRightCornerChange = onLookAwayRightCornerChange,
+                    onRightSizeChange = onLookAwayRightSizeChange,
                 )
 
                 Text(
@@ -1063,7 +1100,11 @@ private fun ViturePitchHorizonCard(
         LookDownPhase.CLEARED_LOOKING_DOWN -> {
             if (state.clearTrigger == ClearTrigger.BOTH) "Cleared — Down & Away" else "Cleared — Looking Down"
         }
-        LookDownPhase.CLEARED_LOOKING_AWAY -> "Cleared — Looking Away"
+        LookDownPhase.CLEARED_LOOKING_AWAY -> when (state.lookAwayDirection) {
+            LookAwayDirection.LEFT -> "Cleared — Looking Left"
+            LookAwayDirection.RIGHT -> "Cleared — Looking Right"
+            LookAwayDirection.NONE -> "Cleared — Looking Away"
+        }
         LookDownPhase.PENDING_RESTORE -> "Holding Restore…"
         LookDownPhase.PENDING_LOOK_UP -> "Holding Look-Up…"
         LookDownPhase.AWAITING_SECOND_LOOK_UP -> "Look up again…"
@@ -1681,6 +1722,217 @@ private fun SideModeDockControlsBlock(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LookAwaySideModeDockBlock(
+    enabled: Boolean,
+    sharedCorner: SideCorner,
+    sharedSizePct: Int,
+    separateLeftRight: Boolean,
+    leftCorner: SideCorner,
+    leftSizePct: Int,
+    rightCorner: SideCorner,
+    rightSizePct: Int,
+    onToggle: (Boolean) -> Unit,
+    onSharedCornerChange: (SideCorner) -> Unit,
+    onSharedSizeChange: (Int) -> Unit,
+    onSeparateLeftRightToggle: (Boolean) -> Unit,
+    onLeftCornerChange: (SideCorner) -> Unit,
+    onLeftSizeChange: (Int) -> Unit,
+    onRightCornerChange: (SideCorner) -> Unit,
+    onRightSizeChange: (Int) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(PhoneSurfaceVariant.copy(alpha = 0.55f))
+            .border(
+                width = 1.dp,
+                color = if (enabled) PhonePrimary.copy(alpha = 0.45f) else PhonePrimaryDim.copy(alpha = 0.25f),
+                shape = RoundedCornerShape(12.dp),
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { onToggle(!enabled) }
+                .testTag("viture_look_away_side_mode_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Dock screen in Side Mode",
+                    color = PhoneOnSurface,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Shrinks and parks the screen while looking away, then restores your previous layout and Theater Mode.",
+                    color = PhoneOnSurfaceDim,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PhoneOnSurface,
+                    checkedTrackColor = PhonePrimary,
+                    uncheckedThumbColor = PhoneOnSurfaceMuted,
+                    uncheckedTrackColor = PhoneSurfaceElevated,
+                ),
+                modifier = Modifier.testTag("viture_look_away_side_mode_switch"),
+            )
+        }
+
+        AnimatedVisibility(visible = enabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(PhoneSurfaceElevated.copy(alpha = 0.55f))
+                        .clickable { onSeparateLeftRightToggle(!separateLeftRight) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("viture_look_away_side_mode_split_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Separate left & right settings",
+                            color = PhoneOnSurface,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Pick a different Side Mode corner and size when looking left vs right.",
+                            color = PhoneOnSurfaceDim,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    Switch(
+                        checked = separateLeftRight,
+                        onCheckedChange = onSeparateLeftRightToggle,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = PhoneOnSurface,
+                            checkedTrackColor = PhonePrimary,
+                            uncheckedThumbColor = PhoneOnSurfaceMuted,
+                            uncheckedTrackColor = PhoneSurfaceVariant,
+                        ),
+                        modifier = Modifier.testTag("viture_look_away_side_mode_split_switch"),
+                    )
+                }
+
+                if (!separateLeftRight) {
+                    Text(
+                        text = "Docked position",
+                        color = PhoneOnSurfaceMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    SideModeCornerGrid(
+                        selectedCorner = sharedCorner,
+                        testTagPrefix = "viture_look_away_side_mode_corner",
+                        onCornerChange = onSharedCornerChange,
+                    )
+                    LabeledSettingSlider(
+                        label = "Docked screen size",
+                        valueLabel = "$sharedSizePct%",
+                        value = sharedSizePct.toFloat(),
+                        valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_SIDE_SIZE_PCT.toFloat()..VitureElectrochromicConfig.MAX_LOOK_UP_SIDE_SIZE_PCT.toFloat(),
+                        onValueChange = { onSharedSizeChange(it.roundToInt()) },
+                        testTag = "viture_look_away_side_mode_size_slider",
+                    )
+                } else {
+                    LookAwayDirectionDockSubCard(
+                        title = "Looking left",
+                        icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        corner = leftCorner,
+                        sizePct = leftSizePct,
+                        testTagPrefix = "viture_look_away_left_side_mode",
+                        onCornerChange = onLeftCornerChange,
+                        onSizeChange = onLeftSizeChange,
+                    )
+                    LookAwayDirectionDockSubCard(
+                        title = "Looking right",
+                        icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        corner = rightCorner,
+                        sizePct = rightSizePct,
+                        testTagPrefix = "viture_look_away_right_side_mode",
+                        onCornerChange = onRightCornerChange,
+                        onSizeChange = onRightSizeChange,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LookAwayDirectionDockSubCard(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    corner: SideCorner,
+    sizePct: Int,
+    testTagPrefix: String,
+    onCornerChange: (SideCorner) -> Unit,
+    onSizeChange: (Int) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(PhoneSurfaceElevated.copy(alpha = 0.5f))
+            .border(1.dp, PhonePrimaryDim.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = PhonePrimaryBright,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = title,
+                color = PhoneOnSurface,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "${lookUpCornerLabel(corner)} · $sizePct%",
+                color = PhonePrimaryBright,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        SideModeCornerGrid(
+            selectedCorner = corner,
+            testTagPrefix = "${testTagPrefix}_corner",
+            onCornerChange = onCornerChange,
+        )
+        LabeledSettingSlider(
+            label = "Docked screen size",
+            valueLabel = "$sizePct%",
+            value = sizePct.toFloat(),
+            valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_SIDE_SIZE_PCT.toFloat()..VitureElectrochromicConfig.MAX_LOOK_UP_SIDE_SIZE_PCT.toFloat(),
+            onValueChange = { onSizeChange(it.roundToInt()) },
+            testTag = "${testTagPrefix}_size_slider",
+        )
     }
 }
 

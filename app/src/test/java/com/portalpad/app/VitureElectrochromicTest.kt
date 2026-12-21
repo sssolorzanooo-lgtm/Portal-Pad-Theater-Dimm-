@@ -2,10 +2,12 @@ package com.portalpad.app
 
 import com.portalpad.app.data.SideCorner
 import com.portalpad.app.viture.ClearTrigger
+import com.portalpad.app.viture.LookAwayDirection
 import com.portalpad.app.viture.LookDownElectrochromicDetector
 import com.portalpad.app.viture.LookDownPhase
 import com.portalpad.app.viture.ParkSource
 import com.portalpad.app.viture.VitureElectrochromicConfig
+import com.portalpad.app.viture.VitureGlassesController
 import com.portalpad.app.viture.VitureModels
 import com.portalpad.app.viture.VitureRuntimeState
 import com.portalpad.app.viture.VolumeChordDetector
@@ -206,7 +208,10 @@ class VitureElectrochromicTest {
         val clearedRight = detector.onPoseSample(0f, -150f, 1.0f, cfg, nowMs = 620L)
         assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, clearedRight.phase)
         assertEquals(ClearTrigger.LOOK_AWAY, clearedRight.clearTrigger)
-        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY), clearedRight.action)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY, LookAwayDirection.RIGHT),
+            clearedRight.action,
+        )
 
         // Hold sideways for 60 seconds -> MUST STAY cleared (no auto-recenter)!
         val longHold = detector.onPoseSample(0f, -150f, 0f, cfg, nowMs = 60_620L)
@@ -223,7 +228,10 @@ class VitureElectrochromicTest {
         detector.onPoseSample(0f, 132f, 1.0f, cfg, nowMs = 62_000L)
         val clearedLeft = detector.onPoseSample(0f, 132f, 1.0f, cfg, nowMs = 62_550L)
         assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, clearedLeft.phase)
-        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY), clearedLeft.action)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY, LookAwayDirection.LEFT),
+            clearedLeft.action,
+        )
     }
 
     @Test
@@ -236,7 +244,10 @@ class VitureElectrochromicTest {
         detector.onPoseSample(-40f, 42f, 0.75f, cfg, nowMs = 100L)
         val cleared = detector.onPoseSample(-40f, 42f, 0.75f, cfg, nowMs = 700L)
         assertEquals(ClearTrigger.BOTH, cleared.clearTrigger)
-        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(0.75f, ClearTrigger.BOTH), cleared.action)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ClearFilm(0.75f, ClearTrigger.BOTH, LookAwayDirection.RIGHT),
+            cleared.action,
+        )
 
         // Lift head straight UP (0 pitch) while still looking RIGHT (+42 yaw) -> MUST stay cleared!
         val pitchOnlyUp = detector.onPoseSample(0f, 42f, 0f, cfg, nowMs = 1500L)
@@ -411,7 +422,10 @@ class VitureElectrochromicTest {
         detector.onPoseSample(0f, 85f, 1.0f, cfg, nowMs = 1100L)
         val clearedAgain = detector.onPoseSample(0f, 85f, 1.0f, cfg, nowMs = 1650L)
         assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, clearedAgain.phase)
-        assertEquals(LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY), clearedAgain.action)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY, LookAwayDirection.RIGHT),
+            clearedAgain.action,
+        )
     }
 
     @Test
@@ -1096,6 +1110,94 @@ class VitureElectrochromicTest {
         assertFalse(fromManualOff.tintManuallyOff)
         assertEquals(LookDownPhase.NORMAL_VIEWING, fromManualOff.phase)
         assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(0.75f), fromManualOff.action)
+    }
+
+    @Test
+    fun lookAwayLeftRightSideMode_defaultsAndClamping() {
+        val cfg = VitureElectrochromicConfig()
+        assertFalse(cfg.lookAwaySeparateLeftRightSideMode)
+        assertEquals(SideCorner.TL, cfg.lookAwayLeftSideCorner)
+        assertEquals(50, cfg.lookAwayLeftSideSizePct)
+        assertEquals(SideCorner.TR, cfg.lookAwayRightSideCorner)
+        assertEquals(50, cfg.lookAwayRightSideSizePct)
+
+        val clamped = cfg.copy(
+            lookAwayLeftSideSizePct = 10,
+            lookAwayRightSideSizePct = 150,
+        ).sanitized()
+        assertEquals(40, clamped.lookAwayLeftSideSizePct)
+        assertEquals(99, clamped.lookAwayRightSideSizePct)
+    }
+
+    @Test
+    fun lookAwayDirection_tracksLeftRight_switchesWhileCleared_andResolvesSeparateTargets() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = false,
+            lookAwayEnabled = true,
+            lookAwayAngleDeg = 35f,
+            lookAwayRestoreAngleDeg = 18f,
+            lookAwayDwellMs = 500,
+            lookAwayRestoreDwellMs = 350,
+            lookAwaySideModeEnabled = true,
+            lookAwaySideCorner = SideCorner.TC,
+            lookAwaySideSizePct = 50,
+            lookAwaySeparateLeftRightSideMode = true,
+            lookAwayLeftSideCorner = SideCorner.BL,
+            lookAwayLeftSideSizePct = 45,
+            lookAwayRightSideCorner = SideCorner.TR,
+            lookAwayRightSideSizePct = 70,
+        )
+
+        // Seed center at 0°
+        detector.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 0L)
+
+        // Turn LEFT (-40°) and hold >= 500ms -> CLEARED_LOOKING_AWAY with LEFT direction
+        detector.onPoseSample(0f, -40f, 1.0f, cfg, nowMs = 100L)
+        val leftClear = detector.onPoseSample(0f, -40f, 1.0f, cfg, nowMs = 650L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_AWAY, leftClear.phase)
+        assertEquals(LookAwayDirection.LEFT, leftClear.lookAwayDirection)
+        assertEquals(
+            LookDownElectrochromicDetector.Action.ClearFilm(1.0f, ClearTrigger.LOOK_AWAY, LookAwayDirection.LEFT),
+            leftClear.action,
+        )
+        assertEquals(
+            SideCorner.BL to 45,
+            VitureGlassesController.resolveClearDockTarget(leftClear.clearTrigger, leftClear.lookAwayDirection, cfg),
+        )
+
+        // Swing across to RIGHT (+42°) while still cleared -> direction updates to RIGHT
+        val rightWhileCleared = detector.onPoseSample(0f, 42f, 0f, cfg, nowMs = 900L)
+        assertEquals(LookAwayDirection.RIGHT, rightWhileCleared.lookAwayDirection)
+        assertEquals(
+            SideCorner.TR to 70,
+            VitureGlassesController.resolveClearDockTarget(
+                rightWhileCleared.clearTrigger,
+                rightWhileCleared.lookAwayDirection,
+                cfg,
+            ),
+        )
+
+        // When separate left/right mode is OFF, both directions use shared TC @ 50%
+        val sharedCfg = cfg.copy(lookAwaySeparateLeftRightSideMode = false)
+        assertEquals(
+            SideCorner.TC to 50,
+            VitureGlassesController.resolveClearDockTarget(ClearTrigger.LOOK_AWAY, LookAwayDirection.LEFT, sharedCfg),
+        )
+        assertEquals(
+            SideCorner.TC to 50,
+            VitureGlassesController.resolveClearDockTarget(ClearTrigger.LOOK_AWAY, LookAwayDirection.RIGHT, sharedCfg),
+        )
+
+        // Entering hysteresis band (e.g. +25°) keeps RIGHT direction until restore completes
+        val inBand = detector.onPoseSample(0f, 25f, 0f, cfg, nowMs = 1100L)
+        assertEquals(LookAwayDirection.RIGHT, inBand.lookAwayDirection)
+
+        // Return to center and hold restore dwell -> direction resets to NONE
+        detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1300L)
+        val restored = detector.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1700L)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, restored.phase)
+        assertEquals(LookAwayDirection.NONE, restored.lookAwayDirection)
     }
 
     private fun quatAxisAngle(ax: Double, ay: Double, az: Double, angleRad: Double): FloatArray {

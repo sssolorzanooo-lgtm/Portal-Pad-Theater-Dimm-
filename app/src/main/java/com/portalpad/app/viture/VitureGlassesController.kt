@@ -488,6 +488,7 @@ class VitureGlassesController(
                 savedVoltageBeforeClear = updated.savedVoltageBeforeClear,
                 lookDownPhase = updated.phase,
                 clearTrigger = updated.clearTrigger,
+                lookAwayDirection = updated.lookAwayDirection,
                 tintManuallyOff = updated.tintManuallyOff,
                 lookUpParked = updated.lookUpParked,
                 parkSource = updated.parkSource,
@@ -521,6 +522,7 @@ class VitureGlassesController(
                 savedVoltageBeforeClear = result.savedVoltageBeforeClear,
                 lookDownPhase = result.phase,
                 clearTrigger = result.clearTrigger,
+                lookAwayDirection = result.lookAwayDirection,
                 tintManuallyOff = result.tintManuallyOff,
                 lookUpParked = result.lookUpParked,
                 parkSource = result.parkSource,
@@ -574,6 +576,7 @@ class VitureGlassesController(
                 savedVoltageBeforeClear = result.savedVoltageBeforeClear,
                 lookDownPhase = result.phase,
                 clearTrigger = result.clearTrigger,
+                lookAwayDirection = result.lookAwayDirection,
                 tintManuallyOff = result.tintManuallyOff,
                 lookUpParked = result.lookUpParked,
                 parkSource = result.parkSource,
@@ -687,6 +690,7 @@ class VitureGlassesController(
                 relativeRollDeg = if (rawRoll != null) 0f else it.relativeRollDeg,
                 lookDownPhase = result.phase,
                 clearTrigger = result.clearTrigger,
+                lookAwayDirection = result.lookAwayDirection,
                 tintManuallyOff = result.tintManuallyOff,
                 lookUpParked = result.lookUpParked,
                 parkSource = result.parkSource,
@@ -996,16 +1000,21 @@ class VitureGlassesController(
             }
         }
 
-        // Live preview / immediate toggle for Look-Down & Look-Away Side Mode while cleared.
+        // Live preview / immediate toggle for Look-Down & Look-Away (shared or per-direction) Side Mode while cleared.
         val clearSideChanged =
             prev.lookDownSideModeEnabled != next.lookDownSideModeEnabled ||
                 prev.lookDownSideCorner != next.lookDownSideCorner ||
                 prev.lookDownSideSizePct != next.lookDownSideSizePct ||
                 prev.lookAwaySideModeEnabled != next.lookAwaySideModeEnabled ||
                 prev.lookAwaySideCorner != next.lookAwaySideCorner ||
-                prev.lookAwaySideSizePct != next.lookAwaySideSizePct
+                prev.lookAwaySideSizePct != next.lookAwaySideSizePct ||
+                prev.lookAwaySeparateLeftRightSideMode != next.lookAwaySeparateLeftRightSideMode ||
+                prev.lookAwayLeftSideCorner != next.lookAwayLeftSideCorner ||
+                prev.lookAwayLeftSideSizePct != next.lookAwayLeftSideSizePct ||
+                prev.lookAwayRightSideCorner != next.lookAwayRightSideCorner ||
+                prev.lookAwayRightSideSizePct != next.lookAwayRightSideSizePct
         if (clearSideChanged && !lookUpParkRequested && _state.value.isTemporarilyCleared) {
-            syncClearSideModeAsync(_state.value.clearTrigger, next)
+            syncClearSideModeAsync(_state.value.clearTrigger, _state.value.lookAwayDirection, next)
         }
 
         if (prevAny && !nextAny) {
@@ -1046,12 +1055,13 @@ class VitureGlassesController(
         if (!result.lookUpParked && result.clearTrigger == ClearTrigger.NONE) {
             restoreClearSideModeAsync()
         } else if (!result.lookUpParked && result.clearTrigger != ClearTrigger.NONE) {
-            syncClearSideModeAsync(result.clearTrigger, currentConfig)
+            syncClearSideModeAsync(result.clearTrigger, result.lookAwayDirection, currentConfig)
         }
         _state.update {
             it.copy(
                 lookDownPhase = result.phase,
                 clearTrigger = result.clearTrigger,
+                lookAwayDirection = result.lookAwayDirection,
                 tintManuallyOff = result.tintManuallyOff,
                 lookUpParked = result.lookUpParked,
                 parkSource = result.parkSource,
@@ -1076,25 +1086,13 @@ class VitureGlassesController(
         }
     }
 
-    private fun resolveClearDockTarget(
+    private fun syncClearSideModeAsync(
         trigger: ClearTrigger,
+        direction: LookAwayDirection,
         cfg: VitureElectrochromicConfig,
-    ): Pair<com.portalpad.app.data.SideCorner, Int>? = when (trigger) {
-        ClearTrigger.LOOK_DOWN ->
-            if (cfg.lookDownSideModeEnabled) cfg.lookDownSideCorner to cfg.lookDownSideSizePct else null
-        ClearTrigger.LOOK_AWAY ->
-            if (cfg.lookAwaySideModeEnabled) cfg.lookAwaySideCorner to cfg.lookAwaySideSizePct else null
-        ClearTrigger.BOTH -> when {
-            cfg.lookDownSideModeEnabled -> cfg.lookDownSideCorner to cfg.lookDownSideSizePct
-            cfg.lookAwaySideModeEnabled -> cfg.lookAwaySideCorner to cfg.lookAwaySideSizePct
-            else -> null
-        }
-        ClearTrigger.NONE -> null
-    }
-
-    private fun syncClearSideModeAsync(trigger: ClearTrigger, cfg: VitureElectrochromicConfig) {
+    ) {
         if (lookUpParkRequested) return
-        val target = resolveClearDockTarget(trigger, cfg)
+        val target = resolveClearDockTarget(trigger, direction, cfg)
         if (target == null) {
             if (clearLayoutRequested || clearLayoutSnapshot != null) {
                 restoreClearSideModeAsync()
@@ -1378,6 +1376,7 @@ class VitureGlassesController(
                                 savedVoltageBeforeClear = manual.savedVoltageBeforeClear,
                                 lookDownPhase = manual.phase,
                                 clearTrigger = manual.clearTrigger,
+                                lookAwayDirection = manual.lookAwayDirection,
                                 tintManuallyOff = manual.tintManuallyOff,
                                 lookUpParked = manual.lookUpParked,
                                 parkSource = manual.parkSource,
@@ -1470,7 +1469,7 @@ class VitureGlassesController(
                                     val rc = VitureSdkBridge.setFilmVoltage(0f)
                                     if (rc == 0) {
                                         newVoltage = 0f
-                                        syncClearSideModeAsync(act.trigger, currentConfig)
+                                        syncClearSideModeAsync(act.trigger, act.lookAwayDirection, currentConfig)
                                     } else {
                                         Log.w(TAG, "Auto-clear setFilmVoltage(0f) failed rc=$rc — reverting phase")
                                         res = detector.revertFailedClear()
@@ -1520,9 +1519,12 @@ class VitureGlassesController(
                                 LookDownElectrochromicDetector.Action.None -> {
                                     if (!res.lookUpParked &&
                                         res.clearTrigger != ClearTrigger.NONE &&
-                                        res.clearTrigger != _state.value.clearTrigger
+                                        (
+                                            res.clearTrigger != _state.value.clearTrigger ||
+                                                res.lookAwayDirection != _state.value.lookAwayDirection
+                                            )
                                     ) {
-                                        syncClearSideModeAsync(res.clearTrigger, currentConfig)
+                                        syncClearSideModeAsync(res.clearTrigger, res.lookAwayDirection, currentConfig)
                                     }
                                 }
                             }
@@ -1538,6 +1540,7 @@ class VitureGlassesController(
                                     relativeRollDeg = res.relativeRollDeg,
                                     lookDownPhase = res.phase,
                                     clearTrigger = res.clearTrigger,
+                                    lookAwayDirection = res.lookAwayDirection,
                                     tintManuallyOff = res.tintManuallyOff,
                                     lookUpParked = res.lookUpParked,
                                     parkSource = res.parkSource,
@@ -1611,5 +1614,33 @@ class VitureGlassesController(
         private const val POLL_INTERVAL_MS = 50L
         private const val OWN_WRITE_ECHO_WINDOW_MS = 1200L
         private const val FILM_READ_RETRY_MS = 1000L
+
+        internal fun resolveClearDockTarget(
+            trigger: ClearTrigger,
+            direction: LookAwayDirection,
+            cfg: VitureElectrochromicConfig,
+        ): Pair<com.portalpad.app.data.SideCorner, Int>? {
+            val lookAwayTarget: Pair<com.portalpad.app.data.SideCorner, Int>? =
+                if (!cfg.lookAwaySideModeEnabled) {
+                    null
+                } else if (cfg.lookAwaySeparateLeftRightSideMode) {
+                    when (direction) {
+                        LookAwayDirection.LEFT -> cfg.lookAwayLeftSideCorner to cfg.lookAwayLeftSideSizePct
+                        LookAwayDirection.RIGHT -> cfg.lookAwayRightSideCorner to cfg.lookAwayRightSideSizePct
+                        LookAwayDirection.NONE -> cfg.lookAwaySideCorner to cfg.lookAwaySideSizePct
+                    }
+                } else {
+                    cfg.lookAwaySideCorner to cfg.lookAwaySideSizePct
+                }
+            return when (trigger) {
+                ClearTrigger.LOOK_DOWN ->
+                    if (cfg.lookDownSideModeEnabled) cfg.lookDownSideCorner to cfg.lookDownSideSizePct else null
+                ClearTrigger.LOOK_AWAY -> lookAwayTarget
+                ClearTrigger.BOTH ->
+                    (if (cfg.lookDownSideModeEnabled) cfg.lookDownSideCorner to cfg.lookDownSideSizePct else null)
+                        ?: lookAwayTarget
+                ClearTrigger.NONE -> null
+            }
+        }
     }
 }

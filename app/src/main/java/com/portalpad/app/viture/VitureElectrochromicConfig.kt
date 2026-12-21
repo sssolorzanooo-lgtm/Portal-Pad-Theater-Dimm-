@@ -82,6 +82,16 @@ data class VitureElectrochromicConfig(
     val lookAwaySideCorner: SideCorner = SideCorner.TC,
     /** Target Side Mode size percentage while Look-Away auto-clear is active (40–99%, default 50%). */
     val lookAwaySideSizePct: Int = DEFAULT_LOOK_UP_SIDE_SIZE_PCT,
+    /** Opt-in: use different Side Mode corner & size for looking left vs looking right (default off). */
+    val lookAwaySeparateLeftRightSideMode: Boolean = false,
+    /** Target Side Mode corner while looking left (used when [lookAwaySeparateLeftRightSideMode] is on). */
+    val lookAwayLeftSideCorner: SideCorner = SideCorner.TL,
+    /** Target Side Mode size percentage while looking left (40–99%, default 50%). */
+    val lookAwayLeftSideSizePct: Int = DEFAULT_LOOK_UP_SIDE_SIZE_PCT,
+    /** Target Side Mode corner while looking right (used when [lookAwaySeparateLeftRightSideMode] is on). */
+    val lookAwayRightSideCorner: SideCorner = SideCorner.TR,
+    /** Target Side Mode size percentage while looking right (40–99%, default 50%). */
+    val lookAwayRightSideSizePct: Int = DEFAULT_LOOK_UP_SIDE_SIZE_PCT,
     /** Allow pressing Volume Up + Volume Down together while PortalPad is open to recalibrate (default on). */
     val volumeChordRecalibrateEnabled: Boolean = true,
     /** Auto-recalibrate and restore normal view 1s after putting supported Gen2 glasses on (default on). */
@@ -145,6 +155,8 @@ data class VitureElectrochromicConfig(
             rightTiltSideSizePct = rightTiltSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
             lookDownSideSizePct = lookDownSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
             lookAwaySideSizePct = lookAwaySideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
+            lookAwayLeftSideSizePct = lookAwayLeftSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
+            lookAwayRightSideSizePct = lookAwayRightSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
         )
     }
 
@@ -316,6 +328,12 @@ enum class ClearTrigger {
     BOTH,
 }
 
+enum class LookAwayDirection {
+    NONE,
+    LEFT,
+    RIGHT,
+}
+
 enum class VitureConnectionStatus {
     DISCONNECTED,
     REQUESTING_PERMISSION,
@@ -342,6 +360,7 @@ data class VitureRuntimeState(
     val relativeRollDeg: Float? = null,
     val lookDownPhase: LookDownPhase = LookDownPhase.IDLE,
     val clearTrigger: ClearTrigger = ClearTrigger.NONE,
+    val lookAwayDirection: LookAwayDirection = LookAwayDirection.NONE,
     val tintManuallyOff: Boolean = false,
     val lookUpParked: Boolean = false,
     val parkSource: ParkSource = ParkSource.NONE,
