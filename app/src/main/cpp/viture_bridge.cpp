@@ -51,6 +51,13 @@ struct FilmState {
 };
 FilmState g_film;
 
+struct WearState {
+    std::mutex mtx;
+    int        status   = -1;  // -1 = unknown/unsupported, 0 = not worn, 1 = worn
+    uint64_t   sequence = 0;
+};
+WearState g_wear;
+
 void reset_states() {
     {
         std::lock_guard<std::mutex> lk(g_pose.mtx);
@@ -67,6 +74,11 @@ void reset_states() {
         g_film.film_readable = false;
         g_film.sequence      = 0;
     }
+    {
+        std::lock_guard<std::mutex> lk(g_wear.mtx);
+        g_wear.status   = -1;
+        g_wear.sequence = 0;
+    }
 }
 
 void state_cb(int glass_state_id, int glass_value) {
@@ -82,6 +94,13 @@ void state_cb(int glass_state_id, int glass_value) {
         }
         g_film.sequence++;
         LOGI("state_cb film raw=%d max=%d voltage=%.3f", glass_value, g_film.max_level, g_film.voltage);
+    } else if (glass_state_id == VITURE_CALLBACK_ID_WEAR_STATUS) {
+        if (glass_value == 0 || glass_value == 1) {
+            std::lock_guard<std::mutex> lk(g_wear.mtx);
+            g_wear.status = glass_value;
+            g_wear.sequence++;
+            LOGI("state_cb wear_status=%d", glass_value);
+        }
     }
 }
 
@@ -256,8 +275,17 @@ Java_com_portalpad_app_viture_VitureSdkBridge_nativeOpen(JNIEnv*, jobject, jint 
         }
     }
 
-    LOGI("Opened VITURE pid=0x%04x type=%d maxFilm=%d (maxRc=%d) initFilm=%.3f (filmRc=%d)",
-         pid, dev_type, max_film, max_rc, initial_voltage, film_rc);
+    // Query initial wear status (Gen2 devices only; safely ignored on unsupported models).
+    uint8_t initial_wear = 0;
+    int wear_rc = xr_device_provider_get_wear_status(handle, &initial_wear);
+    if (wear_rc == VITURE_GLASSES_SUCCESS && (initial_wear == 0 || initial_wear == 1)) {
+        std::lock_guard<std::mutex> wlk(g_wear.mtx);
+        g_wear.status = static_cast<int>(initial_wear);
+        g_wear.sequence++;
+    }
+
+    LOGI("Opened VITURE pid=0x%04x type=%d maxFilm=%d (maxRc=%d) initFilm=%.3f (filmRc=%d) initWear=%u (wearRc=%d)",
+         pid, dev_type, max_film, max_rc, initial_voltage, film_rc, initial_wear, wear_rc);
     return VITURE_GLASSES_SUCCESS;
 }
 
@@ -335,6 +363,18 @@ JNIEXPORT jlong JNICALL
 Java_com_portalpad_app_viture_VitureSdkBridge_nativeGetFilmSequence(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> flk(g_film.mtx);
     return static_cast<jlong>(g_film.sequence);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_portalpad_app_viture_VitureSdkBridge_nativeGetWearStatus(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> wlk(g_wear.mtx);
+    return g_wear.status;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_portalpad_app_viture_VitureSdkBridge_nativeGetWearSequence(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> wlk(g_wear.mtx);
+    return static_cast<jlong>(g_wear.sequence);
 }
 
 JNIEXPORT jint JNICALL

@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDropUp
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.filled.Tune
@@ -2102,6 +2103,8 @@ private fun BrandedTopBar(onSettingsPage: Boolean, onOpenSettings: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val accessMode by app.prefs.accessMode.collectAsState(initial = AccessMode.NONE)
     val shizukuStatus by app.shizuku.status.collectAsState()
+    val vitureState by app.vitureGlasses.state.collectAsState()
+    val recalibrateHighlighted = vitureState.lookUpParked || vitureState.isTemporarilyCleared
     val shizukuReady = shizukuStatus == ShizukuManager.Status.READY
     val rootReady = app.root.isReady
     // Settings needs attention when no full-feature source is set — mirror the
@@ -2216,6 +2219,46 @@ private fun BrandedTopBar(onSettingsPage: Boolean, onOpenSettings: () -> Unit) {
             }
         },
         actions = {
+            if (vitureState.isConnected) {
+                IconButton(
+                    onClick = {
+                        runCatching { app.injector.buzz(longPress = false) }
+                        app.vitureGlasses.recalibrateAndRestoreNormal(reason = "top bar")
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("main_top_bar_recalibrate_button"),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (recalibrateHighlighted) com.portalpad.app.ui.theme.PhoneTeal.copy(alpha = 0.22f)
+                                else Color.Transparent,
+                            )
+                            .then(
+                                if (recalibrateHighlighted) {
+                                    Modifier.border(
+                                        1.dp,
+                                        com.portalpad.app.ui.theme.PhoneTeal.copy(alpha = 0.78f),
+                                        RoundedCornerShape(18.dp),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CenterFocusStrong,
+                            contentDescription = "Recalibrate and restore normal view",
+                            tint = if (recalibrateHighlighted) com.portalpad.app.ui.theme.PhoneTeal else PhoneOnSurfaceMuted,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
             // Always-available Settings (formerly the System tab). Gear-first +
             // label + chevron, matching the Debug/Logs affordance style. The
             // gear tints to the accent color (with a dot) when setup is needed.

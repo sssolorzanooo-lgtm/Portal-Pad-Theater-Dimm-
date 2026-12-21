@@ -479,6 +479,17 @@ class MainActivity : PinnedDensityActivity() {
         }
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val app = application as PortalPadApp
+        if (app.vitureGlasses.handleVolumeKeyEvent(event) {
+                runCatching { app.injector.buzz(longPress = false) }
+            }
+        ) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onResume() {
         super.onResume()
         applyForcedOrientation()

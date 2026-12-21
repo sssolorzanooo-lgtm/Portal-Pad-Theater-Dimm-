@@ -228,7 +228,7 @@ internal fun VitureRightTiltSectionBlock(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Allow a 4-finger tap to exit Right-Tilt Pause & Dock.",
+                            text = "Exit any active gesture mode back to normal view with dim mode & recalibration.",
                             color = PhoneOnSurfaceDim,
                             style = MaterialTheme.typography.labelSmall,
                         )

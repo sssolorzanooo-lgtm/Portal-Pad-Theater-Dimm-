@@ -155,6 +155,44 @@ class LookDownElectrochromicDetector(
     }
 
     /**
+     * Unified recalibration reset: exits any active park/clear mode, clears timers and double-tap
+     * windows, clears manual tint-off lock, re-arms Look-Up and Right-Tilt latches, zeros the yaw
+     * center to the current smoothed heading, and returns to [LookDownPhase.NORMAL_VIEWING].
+     */
+    fun resetToNormalForCalibration(targetTintVoltage: Float): UpdateResult {
+        val target = targetTintVoltage.coerceIn(0f, 1f)
+        val prevParkSource = parkSource
+        val wasCleared = isClearedPhase(phase)
+        val wasManualOff = tintManuallyOff
+
+        parkSource = ParkSource.NONE
+        clearTrigger = ClearTrigger.NONE
+        lastTriggerForRestore = ClearTrigger.NONE
+        savedVoltage = null
+        clearTimers()
+        lookUpAwaitSecondUntilMs = null
+        rightTiltAwaitSecondUntilMs = null
+        tintManuallyOff = false
+        rearmPitchWhenSafe = false
+        rearmYawWhenSafe = false
+        lookUpArmed = true
+        rightTiltArmed = true
+        calibrateYawCenterToCurrent()
+        phase = LookDownPhase.NORMAL_VIEWING
+
+        val action = when {
+            prevParkSource != ParkSource.NONE -> Action.ExitLookUpPark(
+                targetVoltage = target,
+                writeFilm = true,
+                source = prevParkSource,
+            )
+            wasCleared || wasManualOff -> Action.RestoreFilm(target)
+            else -> Action.None
+        }
+        return snapshot(action)
+    }
+
+    /**
      * Reverts a clear transition when the hardware USB write fails so the next pose sample
      * retries cleanly instead of stranding the state machine in a cleared phase.
      */

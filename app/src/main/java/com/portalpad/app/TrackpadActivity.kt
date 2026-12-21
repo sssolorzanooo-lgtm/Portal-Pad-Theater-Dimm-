@@ -796,6 +796,12 @@ class TrackpadActivity : PinnedDensityActivity() {
                 }
             }
         }
+        if (app.vitureGlasses.handleVolumeKeyEvent(event) {
+                runCatching { app.injector.buzz(longPress = false) }
+            }
+        ) {
+            return true
+        }
         return super.dispatchKeyEvent(event)
     }
 
@@ -2303,8 +2309,14 @@ private fun TrackpadScreen(
                     bottom = 8.dp + wheelHostBottomInset,
                 ),
         ) {
+        val vitureState by app.vitureGlasses.state.collectAsState()
         TrackpadTopBar(
             mode = viewMode,
+            showRecalibrate = vitureState.isConnected,
+            recalibrateHighlighted = vitureState.lookUpParked || vitureState.isTemporarilyCleared,
+            onRecalibrateClick = {
+                app.vitureGlasses.recalibrateAndRestoreNormal(reason = "top bar")
+            },
             onSelectMode = { selected ->
                 viewMode = selected
                 // Re-assert the volume MediaSession on every tab tap. Returning

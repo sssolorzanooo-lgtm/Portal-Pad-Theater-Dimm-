@@ -53,6 +53,13 @@ object VitureSdkBridge {
     fun getFilmSequence(): Long =
         if (isAvailable) runCatching { nativeGetFilmSequence() }.getOrDefault(0L) else 0L
 
+    /** Returns `0` (not worn), `1` (worn), or `-1` (unknown / unsupported on this model). */
+    fun getWearStatus(): Int =
+        if (isAvailable) runCatching { nativeGetWearStatus() }.getOrDefault(-1) else -1
+
+    fun getWearSequence(): Long =
+        if (isAvailable) runCatching { nativeGetWearSequence() }.getOrDefault(0L) else 0L
+
     fun openImu(): Int =
         if (isAvailable) runCatching { nativeOpenImu() }.getOrDefault(-99) else -99
 
@@ -77,6 +84,8 @@ object VitureSdkBridge {
     private external fun nativeSetFilmVoltage(voltage: Float): Int
     private external fun nativeGetCachedFilmVoltage(): Float
     private external fun nativeGetFilmSequence(): Long
+    private external fun nativeGetWearStatus(): Int
+    private external fun nativeGetWearSequence(): Long
     private external fun nativeOpenImu(): Int
     private external fun nativeCloseImu(): Int
     private external fun nativeGetPoseSnapshot(): FloatArray?

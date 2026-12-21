@@ -82,6 +82,10 @@ data class VitureElectrochromicConfig(
     val lookAwaySideCorner: SideCorner = SideCorner.TC,
     /** Target Side Mode size percentage while Look-Away auto-clear is active (40–99%, default 50%). */
     val lookAwaySideSizePct: Int = DEFAULT_LOOK_UP_SIDE_SIZE_PCT,
+    /** Allow pressing Volume Up + Volume Down together while PortalPad is open to recalibrate (default on). */
+    val volumeChordRecalibrateEnabled: Boolean = true,
+    /** Auto-recalibrate and restore normal view 1s after putting supported Gen2 glasses on (default on). */
+    val wearAutoRecalibrateEnabled: Boolean = true,
 ) {
     /** Clamps values into safe bounds and enforces minimum hysteresis separation on pitch & yaw. */
     fun sanitized(): VitureElectrochromicConfig {

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Theaters
 import androidx.compose.material3.Icon
@@ -27,6 +28,7 @@ import com.portalpad.app.ui.theme.PhonePrimary
 import com.portalpad.app.ui.theme.PhonePrimaryBright
 import com.portalpad.app.ui.theme.PhoneSurface
 import com.portalpad.app.ui.theme.PhoneSurfaceElevated
+import com.portalpad.app.ui.theme.PhoneTeal
 
 @Composable
 fun TrackpadTopBar(
@@ -37,6 +39,9 @@ fun TrackpadTopBar(
     theaterActive: Boolean = false,
     onTheaterClick: () -> Unit = {},
     theaterMenuContent: @Composable () -> Unit = {},
+    showRecalibrate: Boolean = false,
+    recalibrateHighlighted: Boolean = false,
+    onRecalibrateClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -103,6 +108,49 @@ fun TrackpadTopBar(
                 )
             }
             theaterMenuContent()
+        }
+
+        if (showRecalibrate) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable {
+                        runCatching { com.portalpad.app.PortalPadApp.instance.injector.buzz(longPress = false) }
+                        onRecalibrateClick()
+                    }
+                    .testTag("top_bar_recalibrate_button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            if (recalibrateHighlighted) PhoneTeal.copy(alpha = 0.22f)
+                            else PhoneSurfaceElevated,
+                        )
+                        .then(
+                            if (recalibrateHighlighted) {
+                                Modifier.border(
+                                    1.dp,
+                                    PhoneTeal.copy(alpha = 0.78f),
+                                    RoundedCornerShape(22.dp),
+                                )
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CenterFocusStrong,
+                        contentDescription = "Recalibrate and restore normal view",
+                        tint = if (recalibrateHighlighted) PhoneTeal else PhoneOnSurfaceMuted,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
         }
 
         IconBubble(

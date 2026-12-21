@@ -23,12 +23,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveRedEye
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -228,6 +230,14 @@ internal fun VitureElectrochromicSectionCard(
                 app.injector.buzz(longPress = false)
                 controller.resumeFromLookUpPark()
             },
+            onVolumeChordRecalibrateToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(volumeChordRecalibrateEnabled = enabled) }
+            },
+            onWearAutoRecalibrateToggle = { enabled ->
+                app.injector.buzz(longPress = false)
+                controller.updateConfig { it.copy(wearAutoRecalibrateEnabled = enabled) }
+            },
             onCalibrateStraightAhead = {
                 app.injector.buzz(longPress = false)
                 controller.calibrateStraightAhead()
@@ -281,6 +291,8 @@ internal fun VitureElectrochromicCardBody(
     onRightTiltRearmAngleChange: (Float) -> Unit = {},
     onRightTiltTriggerDwellChange: (Int) -> Unit = {},
     onResumeFromLookUp: () -> Unit = {},
+    onVolumeChordRecalibrateToggle: (Boolean) -> Unit = {},
+    onWearAutoRecalibrateToggle: (Boolean) -> Unit = {},
     onCalibrateStraightAhead: () -> Unit,
     onResetCalibration: () -> Unit,
 ) {
@@ -642,9 +654,117 @@ internal fun VitureElectrochromicCardBody(
         onResumeNow = onResumeFromLookUp,
     )
 
+    // ── Recalibration Triggers ─────────────────────────────────────────────
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(PhoneSurfaceElevated.copy(alpha = 0.55f))
+            .border(1.dp, PhonePrimaryDim.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "Recalibration Triggers",
+            color = PhoneOnSurface,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(PhoneSurfaceVariant.copy(alpha = 0.65f))
+                .clickable { onVolumeChordRecalibrateToggle(!cleanCfg.volumeChordRecalibrateEnabled) }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("viture_vol_chord_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = null,
+                tint = if (cleanCfg.volumeChordRecalibrateEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Volume Up + Down chord",
+                    color = PhoneOnSurface,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Press both volume keys together while PortalPad is open on your phone.",
+                    color = PhoneOnSurfaceDim,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Switch(
+                checked = cleanCfg.volumeChordRecalibrateEnabled,
+                onCheckedChange = onVolumeChordRecalibrateToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PhoneOnSurface,
+                    checkedTrackColor = PhonePrimary,
+                    uncheckedThumbColor = PhoneOnSurfaceMuted,
+                    uncheckedTrackColor = PhoneSurfaceElevated,
+                ),
+                modifier = Modifier.testTag("viture_vol_chord_switch"),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(PhoneSurfaceVariant.copy(alpha = 0.65f))
+                .clickable { onWearAutoRecalibrateToggle(!cleanCfg.wearAutoRecalibrateEnabled) }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("viture_wear_autocal_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Sensors,
+                contentDescription = null,
+                tint = if (cleanCfg.wearAutoRecalibrateEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Auto-recalibrate when worn",
+                    color = PhoneOnSurface,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Resets 1 second after putting supported Gen2 glasses back on.",
+                    color = PhoneOnSurfaceDim,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Switch(
+                checked = cleanCfg.wearAutoRecalibrateEnabled,
+                onCheckedChange = onWearAutoRecalibrateToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PhoneOnSurface,
+                    checkedTrackColor = PhonePrimary,
+                    uncheckedThumbColor = PhoneOnSurfaceMuted,
+                    uncheckedTrackColor = PhoneSurfaceElevated,
+                ),
+                modifier = Modifier.testTag("viture_wear_autocal_switch"),
+            )
+        }
+    }
+
     // ── Baseline posture & heading calibration ─────────────────────────────
-    val canCalibrate = state.imuActive &&
-        (state.smoothedRawElevationDeg != null || state.smoothedRawYawDeg != null || state.smoothedRawRollDeg != null)
+    val canCalibrate = state.isConnected || (
+        state.imuActive &&
+            (state.smoothedRawElevationDeg != null || state.smoothedRawYawDeg != null || state.smoothedRawRollDeg != null)
+        )
     val offsetLabel = formatSignedDeg(cleanCfg.baselinePitchOffsetDeg)
     val rollOffsetLabel = formatSignedDeg(cleanCfg.baselineRollOffsetDeg)
     val baselineParts = buildList {
@@ -664,6 +784,11 @@ internal fun VitureElectrochromicCardBody(
             text = baselineParts.joinToString(" · "),
             color = PhoneOnSurfaceMuted,
             style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            text = "Every recalibration restores your normal pre-gesture view and turns dim mode back on to your last positive tint (or 100%).",
+            color = PhoneOnSurfaceDim,
+            style = MaterialTheme.typography.labelSmall,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1255,7 +1380,7 @@ private fun VitureLookUpSectionBlock(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Tap with 4 fingers to activate or exit the same Pause, Clear & Dock mode.",
+                    text = "Dock in normal view, or exit any active gesture mode with dim mode & recalibration.",
                     color = PhoneOnSurfaceDim,
                     style = MaterialTheme.typography.labelSmall,
                 )
