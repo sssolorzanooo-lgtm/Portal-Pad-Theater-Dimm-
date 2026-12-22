@@ -51,6 +51,7 @@ class VitureGlassesController(
     private val privilegedBackendProvider: () -> BoundShellBackend? = { null },
     private val privilegedModeActiveProvider: () -> Boolean = { false },
     private val media: MediaController? = null,
+    private val onExternalToast: ((String, Long) -> Unit)? = null,
 ) {
     private val usbManager: UsbManager? =
         context.getSystemService(Context.USB_SERVICE) as? UsbManager
@@ -1622,9 +1623,11 @@ class VitureGlassesController(
                             val now = SystemClock.elapsedRealtime()
                             var capturedBaselineConfig: VitureElectrochromicConfig? = null
                             val loopConfig: VitureElectrochromicConfig
+                            val prevPhase: LookDownPhase
                             var newVoltage: Float
                             var res: LookDownElectrochromicDetector.UpdateResult
                             synchronized(detectorLock) {
+                                prevPhase = detector.currentPhase
                                 if (pendingCalibrationBaselineCapture) {
                                     pendingCalibrationBaselineCapture = false
                                     val nextCfg = currentConfig.copy(
@@ -1656,9 +1659,25 @@ class VitureGlassesController(
                             capturedBaselineConfig?.let { toPersist ->
                                 scope.launch { prefs.setVitureElectrochromicConfig(toPersist) }
                             }
+                            if (prevPhase != res.phase) {
+                                if (res.phase == LookDownPhase.PENDING_LOOK_UP_CALIBRATE_SETTLE) {
+                                    Log.i(
+                                        TAG,
+                                        "Quick look-up armed calibration (relPitch=${res.relativeElevationDeg}, settleMs=${loopConfig.lookUpRecalibrateSettleMs})",
+                                    )
+                                    onExternalToast?.invoke("Look-up detected — calibrating when settled", CALIBRATION_TOAST_MS)
+                                } else if (prevPhase == LookDownPhase.PENDING_LOOK_UP_CALIBRATE &&
+                                    res.phase != LookDownPhase.AWAITING_SECOND_LOOK_UP_CALIBRATE &&
+                                    res.action == LookDownElectrochromicDetector.Action.None
+                                ) {
+                                    Log.d(TAG, "Quick look-up glance cancelled before hold (${res.relativeElevationDeg}°) -> ${res.phase}")
+                                }
+                            }
                             if (res.action is LookDownElectrochromicDetector.Action.TriggerRecalibrate) {
                                 val triggerAct = res.action as LookDownElectrochromicDetector.Action.TriggerRecalibrate
+                                Log.i(TAG, "Quick look-up triggering full recalibration (relPitch=${res.relativeElevationDeg})")
                                 recalibrateAndRestoreNormal(reason = triggerAct.reason)
+                                onExternalToast?.invoke("Recalibrated", CALIBRATION_TOAST_MS)
                                 delay(POLL_INTERVAL_MS)
                                 continue
                             }
@@ -1829,6 +1848,7 @@ class VitureGlassesController(
         private const val POLL_INTERVAL_MS = 50L
         private const val OWN_WRITE_ECHO_WINDOW_MS = 1200L
         private const val RECALIBRATE_ECHO_GRACE_MS = 900L
+        private const val CALIBRATION_TOAST_MS = 1400L
         private const val FILM_READ_RETRY_MS = 1000L
 
         private fun hasIndividualGestureEnabled(cfg: VitureElectrochromicConfig): Boolean =

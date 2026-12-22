@@ -62,6 +62,19 @@ class PortalPadApp : Application() {
             privilegedBackendProvider = { activeBoundBackend },
             privilegedModeActiveProvider = { currentAccessMode != AccessMode.NONE },
             media = media,
+            onExternalToast = { message, durationMs ->
+                val dispId = externalDisplayId.value ?: return@VitureGlassesController
+                val dm = getSystemService(android.hardware.display.DisplayManager::class.java)
+                    ?: return@VitureGlassesController
+                val targetDisplay = dm.getDisplay(dispId) ?: return@VitureGlassesController
+                com.portalpad.app.presentation.GlassesToast.show(
+                    serviceContext = this,
+                    display = targetDisplay,
+                    message = message,
+                    durationMs = durationMs,
+                    strokeColor = android.graphics.Color.parseColor("#2DD4BF"),
+                )
+            },
         )
     }
 

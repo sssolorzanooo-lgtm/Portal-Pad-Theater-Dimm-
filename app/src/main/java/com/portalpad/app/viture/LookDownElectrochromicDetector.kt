@@ -615,7 +615,7 @@ class LookDownElectrochromicDetector(
         }
 
         // Unknown/unreadable tint level right after reconnect: keep tracking pose, don't pause or clear.
-        if (currentFilmVoltage < 0f && !isClearedPhase(phase) && !lookUpParked) {
+        if (currentFilmVoltage < 0f && !isClearedPhase(phase) && !lookUpParked && !isClearedPhaseForFallback()) {
             if (phase == LookDownPhase.IDLE || phase == LookDownPhase.PAUSED_TINT_OFF) {
                 phase = LookDownPhase.NORMAL_VIEWING
             }
@@ -626,7 +626,7 @@ class LookDownElectrochromicDetector(
         val filmVoltage = currentFilmVoltage.coerceIn(0f, 1f)
 
         // If tint is already off on the glasses outside our own cleared/parked state, pause automatically.
-        if (!isClearedPhase(phase) && !lookUpParked && filmVoltage <= CLEAR_EPSILON) {
+        if (!isClearedPhase(phase) && !lookUpParked && !isClearedPhaseForFallback() && filmVoltage <= CLEAR_EPSILON) {
             tintManuallyOff = true
             savedVoltage = null
             clearTrigger = ClearTrigger.NONE
@@ -649,13 +649,9 @@ class LookDownElectrochromicDetector(
         val awaitUpUntil = lookUpCalAwaitSecondUntilMs
         if (awaitUpUntil != null && lookUpCalStartMs == null && nowMs > awaitUpUntil) {
             lookUpCalAwaitSecondUntilMs = null
-            if (phase == LookDownPhase.AWAITING_SECOND_LOOK_UP_CALIBRATE) {
+            if (isLookUpCalPhase(phase) && !lookUpCalArmedForSettle) {
                 dwellProgress = 0f
-                phase = when {
-                    parkSource != ParkSource.NONE -> parkedPhaseFor(parkSource)
-                    isClearedPhaseForFallback() -> clearedPhaseFor(clearTrigger)
-                    else -> LookDownPhase.NORMAL_VIEWING
-                }
+                phase = fallbackPhaseAfterLookUp()
             }
         }
         val awaitTiltUntil = rightTiltAwaitSecondUntilMs
@@ -1062,7 +1058,21 @@ class LookDownElectrochromicDetector(
             phase = LookDownPhase.AWAITING_SECOND_LOOK_UP_CALIBRATE
             return null
         }
+
+        // If a quick glance up started and dropped back below trigger before holdMs completed
+        // (or double-glance window expired), leave the pending look-up phase immediately so
+        // Look-Down, Look-Away, Right-Tilt, and future look-up glances never get stuck.
+        if (isLookUpCalPhase(phase)) {
+            dwellProgress = 0f
+            phase = fallbackPhaseAfterLookUp()
+        }
         return null
+    }
+
+    private fun fallbackPhaseAfterLookUp(): LookDownPhase = when {
+        parkSource != ParkSource.NONE -> parkedPhaseFor(parkSource)
+        isClearedPhaseForFallback() -> clearedPhaseFor(clearTrigger)
+        else -> LookDownPhase.NORMAL_VIEWING
     }
 
     private fun isLookUpCalPhase(p: LookDownPhase): Boolean =

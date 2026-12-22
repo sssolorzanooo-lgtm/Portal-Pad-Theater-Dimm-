@@ -50,6 +50,7 @@ object GlassesToast {
         message: String,
         durationMs: Long = 3500L,
         title: String? = null,
+        strokeColor: Int? = null,
     ) {
         mainHandler.post {
             dismissNow()
@@ -127,9 +128,9 @@ object GlassesToast {
                     background = GradientDrawable().apply {
                         cornerRadius = 24f * density
                         setColor("#F216161B".toColorInt())
-                        // Crimson red matching the app theme; the titled card
-                        // keeps its deliberate amber warning stroke.
-                        setStroke((2 * density).toInt(), "#DC2626".toColorInt())
+                        // Crimson red by default matching the app theme; callers can
+                        // pass a custom accent (e.g. teal for calibration feedback).
+                        setStroke((2 * density).toInt(), strokeColor ?: "#DC2626".toColorInt())
                     }
                     elevation = 24f * density
                 }

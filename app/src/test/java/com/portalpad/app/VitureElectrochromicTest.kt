@@ -1301,6 +1301,140 @@ class VitureElectrochromicTest {
         assertEquals(-70f, fresh.yawCenterOffsetDeg ?: 99f, 0.01f)
     }
 
+    @Test
+    fun lookUpRecalibrate_abortedGlanceBeforeHold_resetsPhaseAndDoesNotBlockGestures() {
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = true,
+            lookDownAngleDeg = -35f,
+            lookAwayEnabled = true,
+            lookUpRecalibrateEnabled = true,
+            lookUpRecalibrateAngleDeg = 18f,
+            lookUpRecalibrateRearmAngleDeg = 8f,
+            lookUpRecalibrateHoldMs = 300,
+            lookUpRecalibrateSettleMs = 1000,
+            rightTiltToggleEnabled = true,
+        )
+
+        // 1. From NORMAL_VIEWING: glance up <300ms then return down -> resets to NORMAL_VIEWING
+        val normalDet = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        normalDet.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 0L)
+        assertEquals(
+            LookDownPhase.PENDING_LOOK_UP_CALIBRATE,
+            normalDet.onPoseSample(22f, 0f, 0.8f, cfg, nowMs = 100L).phase,
+        )
+        // Return down at 250ms (held only 150ms < 300ms)
+        val aborted = normalDet.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 250L)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, aborted.phase)
+        assertEquals(0f, aborted.dwellProgress, 0.01f)
+        assertEquals(LookDownElectrochromicDetector.Action.None, aborted.action)
+
+        // Look-Down gesture MUST still work immediately afterward
+        normalDet.onPoseSample(-40f, 0f, 0.8f, cfg, nowMs = 400L)
+        val cleared = normalDet.onPoseSample(-40f, 0f, 0.8f, cfg, nowMs = 1100L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, cleared.phase)
+
+        // 2. From CLEARED_LOOKING_DOWN: aborted glance up returning down stays CLEARED_LOOKING_DOWN
+        normalDet.onPoseSample(22f, 0f, 0f, cfg, nowMs = 1300L)
+        val abortedBackDown = normalDet.onPoseSample(-40f, 0f, 0f, cfg, nowMs = 1450L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, abortedBackDown.phase)
+        assertEquals(0f, abortedBackDown.dwellProgress, 0.01f)
+
+        // And returning straight ahead (0°) resumes PENDING_RESTORE cleanly instead of sticking
+        normalDet.onPoseSample(22f, 0f, 0f, cfg, nowMs = 1600L)
+        val abortedStraightAhead = normalDet.onPoseSample(0f, 0f, 0f, cfg, nowMs = 1750L)
+        assertEquals(LookDownPhase.PENDING_RESTORE, abortedStraightAhead.phase)
+
+        // 3. From PARKED_RIGHT_TILT: aborted glance up restores PARKED_RIGHT_TILT
+        val parkDet = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        parkDet.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 0L, rawRollDeg = 0f)
+        parkDet.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 100L, rawRollDeg = 25f)
+        assertEquals(
+            LookDownPhase.PARKED_RIGHT_TILT,
+            parkDet.onPoseSample(0f, 0f, 1.0f, cfg, nowMs = 600L, rawRollDeg = 25f).phase,
+        )
+        parkDet.onPoseSample(22f, 0f, 0f, cfg, nowMs = 800L, rawRollDeg = 0f)
+        val abortedFromPark = parkDet.onPoseSample(0f, 0f, 0f, cfg, nowMs = 950L, rawRollDeg = 0f)
+        assertEquals(LookDownPhase.PARKED_RIGHT_TILT, abortedFromPark.phase)
+        assertEquals(0f, abortedFromPark.dwellProgress, 0.01f)
+    }
+
+    @Test
+    fun lookUpRecalibrate_repeatedFullCycles_armAndTriggerCleanly() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = true,
+            lookAwayEnabled = true,
+            lookUpRecalibrateEnabled = true,
+            lookUpRecalibrateAngleDeg = 18f,
+            lookUpRecalibrateRearmAngleDeg = 8f,
+            lookUpRecalibrateHoldMs = 300,
+            lookUpRecalibrateSettleMs = 1000,
+        )
+
+        // First perform an aborted glance to ensure it doesn't interfere with subsequent full cycles
+        detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 0L)
+        detector.onPoseSample(22f, 0f, 0.8f, cfg, nowMs = 100L)
+        assertEquals(
+            LookDownPhase.NORMAL_VIEWING,
+            detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 200L).phase,
+        )
+
+        // Full cycle #1
+        detector.onPoseSample(22f, 0f, 0.8f, cfg, nowMs = 500L)
+        assertEquals(
+            LookDownPhase.PENDING_LOOK_UP_CALIBRATE_SETTLE,
+            detector.onPoseSample(22f, 0f, 0.8f, cfg, nowMs = 850L).phase,
+        )
+        detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 1000L)
+        val fired1 = detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 2050L)
+        assertEquals(LookDownElectrochromicDetector.Action.TriggerRecalibrate("look up"), fired1.action)
+        detector.resetToNormalForCalibration(0.8f)
+
+        // Full cycle #2
+        detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 2500L)
+        detector.onPoseSample(22f, 0f, 0.8f, cfg, nowMs = 2600L)
+        assertEquals(
+            LookDownPhase.PENDING_LOOK_UP_CALIBRATE_SETTLE,
+            detector.onPoseSample(22f, 0f, 0.8f, cfg, nowMs = 2950L).phase,
+        )
+        detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 3100L)
+        val fired2 = detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 4150L)
+        assertEquals(LookDownElectrochromicDetector.Action.TriggerRecalibrate("look up"), fired2.action)
+    }
+
+    @Test
+    fun lookUpRecalibrate_doubleMode_expiredWindowResetsPhase() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = true,
+            lookAwayEnabled = true,
+            lookUpRecalibrateEnabled = true,
+            lookUpRecalibrateDoubleEnabled = true,
+            lookUpRecalibrateHoldMs = 300,
+            lookUpRecalibrateSettleMs = 1000,
+        )
+
+        detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 0L)
+        detector.onPoseSample(24f, 0f, 0.8f, cfg, nowMs = 100L)
+        assertEquals(
+            LookDownPhase.AWAITING_SECOND_LOOK_UP_CALIBRATE,
+            detector.onPoseSample(24f, 0f, 0.8f, cfg, nowMs = 450L).phase,
+        )
+
+        // Return level and let the 1.8s double-glance window expire
+        detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 700L)
+        val expired = detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 3000L)
+        assertEquals(LookDownPhase.NORMAL_VIEWING, expired.phase)
+        assertEquals(LookDownElectrochromicDetector.Action.None, expired.action)
+
+        // An aborted second glance after expiry must not stick either
+        detector.onPoseSample(24f, 0f, 0.8f, cfg, nowMs = 3200L)
+        assertEquals(
+            LookDownPhase.NORMAL_VIEWING,
+            detector.onPoseSample(0f, 0f, 0.8f, cfg, nowMs = 3350L).phase,
+        )
+    }
+
     private fun quatAxisAngle(ax: Double, ay: Double, az: Double, angleRad: Double): FloatArray {
         val half = angleRad / 2.0
         val s = sin(half)

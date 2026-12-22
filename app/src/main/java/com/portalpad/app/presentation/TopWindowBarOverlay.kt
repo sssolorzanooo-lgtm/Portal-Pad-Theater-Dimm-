@@ -54,7 +54,7 @@ import kotlinx.coroutines.withContext
  * putting anything mode-independent on it.
  */
 class TopWindowBarOverlay(
-    serviceContext: Context,
+    private val serviceContext: Context,
     private val display: Display,
     private val freeform: FreeformManager,
     private val injector: InputInjector,
@@ -183,6 +183,9 @@ class TopWindowBarOverlay(
     @Volatile private var displayH = 0
     @Volatile private var density = 1f
     @Volatile private var topBarCfg = com.portalpad.app.data.TopBarConfig()
+    private var vitureGesturesButton: TextView? = null
+    private var vitureRecalibrateButton: TextView? = null
+    @Volatile private var vitureGroupAttached: Boolean = false
 
     // Coalesces top-bar "Bar size" slider ticks into a single rebuild after the
     // drag settles (a size change alters `density`, which is baked into the views,
@@ -424,8 +427,55 @@ class TopWindowBarOverlay(
                 listOf(btnClose),
             )
         }
-        controlButtons = controlGroups.flatten()
-        controlGroups.forEachIndexed { gi, group ->
+        val vitureController = com.portalpad.app.PortalPadApp.instance.vitureGlasses
+        val initialVitureState = vitureController.state.value
+        vitureGroupAttached = initialVitureState.supportsElectrochromic
+        val finalControlGroups: List<List<TextView>> = if (vitureGroupAttached) {
+            val btnVitureGestures = iconControlButton(
+                if (initialVitureState.headGesturesEnabled) {
+                    com.portalpad.app.R.drawable.ic_head_gestures_on
+                } else {
+                    com.portalpad.app.R.drawable.ic_head_gestures_off
+                },
+                if (initialVitureState.headGesturesEnabled) {
+                    "Pause head gestures"
+                } else {
+                    "Enable & calibrate head gestures"
+                },
+            ) {
+                val nowEnabled = vitureController.toggleHeadGesturesEnabled()
+                GlassesToast.show(
+                    serviceContext = serviceContext,
+                    display = display,
+                    message = if (nowEnabled) "Head gestures enabled & calibrated" else "Head gestures paused",
+                    durationMs = 1400L,
+                    strokeColor = (if (nowEnabled) "#2DD4BF" else "#F59E0B").toColorInt(),
+                )
+            }
+            val btnVitureRecalibrate = iconControlButton(
+                com.portalpad.app.R.drawable.ic_recalibrate,
+                "Recalibrate and restore normal view",
+            ) {
+                vitureController.recalibrateAndRestoreNormal(reason = "external top bar")
+                GlassesToast.show(
+                    serviceContext = serviceContext,
+                    display = display,
+                    message = "Recalibrated",
+                    durationMs = 1400L,
+                    strokeColor = "#2DD4BF".toColorInt(),
+                )
+            }
+            vitureGesturesButton = btnVitureGestures
+            vitureRecalibrateButton = btnVitureRecalibrate
+            updateVitureButtons(initialVitureState)
+            controlGroups + listOf(listOf(btnVitureGestures, btnVitureRecalibrate))
+        } else {
+            vitureGesturesButton = null
+            vitureRecalibrateButton = null
+            controlGroups
+        }
+        controlButtons = finalControlGroups.flatten()
+        finalControlGroups.forEachIndexed { gi, group ->
             if (gi > 0) bar.addView(controlSeparator())
             group.forEach { bar.addView(it) }
         }
@@ -579,6 +629,18 @@ class TopWindowBarOverlay(
                         setShown(true)
                     } else if (topBarCfg.autoHideAfterSec > 0) {
                         setShown(false)
+                    }
+                }
+            }
+            obs.launch {
+                com.portalpad.app.PortalPadApp.instance.vitureGlasses.state.collect { vState ->
+                    if (vState.supportsElectrochromic != vitureGroupAttached && container != null) {
+                        pendingSizeRecreate?.let { uiHandler.removeCallbacks(it) }
+                        val r = Runnable { dismiss(); show() }
+                        pendingSizeRecreate = r
+                        uiHandler.postDelayed(r, 150L)
+                    } else if (vitureGroupAttached) {
+                        updateVitureButtons(vState)
                     }
                 }
             }
@@ -1245,9 +1307,11 @@ class TopWindowBarOverlay(
             for (b in controlButtons) (b as? TextView)?.setTextColor(gc)
             appTitleView?.setTextColor(gc)
             // The loop above re-colored every control to full glyph color; restore
-            // the availability dimming on top so a theme change doesn't un-grey
-            // controls that still don't apply.
+            // the availability dimming and VITURE accent tints on top.
             lastWinState?.let { applyAvailability(it) }
+            if (vitureGroupAttached) {
+                updateVitureButtons(com.portalpad.app.PortalPadApp.instance.vitureGlasses.state.value)
+            }
             barParams?.let { p ->
                 p.width = (displayW * (topBarCfg.widthPct.coerceIn(30, 100) / 100f))
                     .toInt()
@@ -1913,15 +1977,48 @@ class TopWindowBarOverlay(
         description: String,
         onClick: () -> Unit,
     ): TextView = controlButton(" ", description, onClick).apply {
-        val icon = displayContext.getDrawable(iconRes)?.mutate() ?: return@apply
-        icon.setTint(barGlyphColor())
+        applyIconSpan(this, iconRes, barGlyphColor())
+    }
+
+    private fun applyIconSpan(button: TextView, iconRes: Int, tint: Int) {
+        val icon = displayContext.getDrawable(iconRes)?.mutate() ?: return
+        icon.setTint(tint)
         val px = (26 * density).toInt()
         icon.setBounds(0, 0, px, px)
-        text = android.text.SpannableString(" ").apply {
+        button.text = android.text.SpannableString(" ").apply {
             setSpan(
                 android.text.style.ImageSpan(icon, android.text.style.ImageSpan.ALIGN_CENTER),
                 0, 1,
                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+    }
+
+    private fun updateVitureButtons(state: com.portalpad.app.viture.VitureRuntimeState) {
+        val darkBar = (android.graphics.Color.luminance(topBarCfg.style.colorAInt()) +
+            android.graphics.Color.luminance(topBarCfg.style.colorBInt())) / 2f < 0.5f
+        val tealAccent = (if (darkBar) "#2DD4BF" else "#0F766E").toColorInt()
+        val amberAccent = (if (darkBar) "#FBBF24" else "#B45309").toColorInt()
+        vitureGesturesButton?.let { btn ->
+            val enabled = state.headGesturesEnabled
+            btn.contentDescription = if (enabled) {
+                "Pause head gestures"
+            } else {
+                "Enable & calibrate head gestures"
+            }
+            applyIconSpan(
+                btn,
+                if (enabled) com.portalpad.app.R.drawable.ic_head_gestures_on
+                else com.portalpad.app.R.drawable.ic_head_gestures_off,
+                if (enabled) tealAccent else amberAccent,
+            )
+        }
+        vitureRecalibrateButton?.let { btn ->
+            val highlighted = state.lookUpParked || state.isTemporarilyCleared
+            applyIconSpan(
+                btn,
+                com.portalpad.app.R.drawable.ic_recalibrate,
+                if (highlighted) tealAccent else barGlyphColor(),
             )
         }
     }
@@ -2348,6 +2445,9 @@ class TopWindowBarOverlay(
         controlAvailability = emptyList()
         hoveredButton = null
         captionButton = null
+        vitureGesturesButton = null
+        vitureRecalibrateButton = null
+        vitureGroupAttached = false
         hideTooltip()
         confirmView?.let { v ->
             v.animate().cancel()

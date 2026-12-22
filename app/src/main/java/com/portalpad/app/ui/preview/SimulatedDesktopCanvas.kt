@@ -549,6 +549,7 @@ private fun SimulatedTopWindowBar(
             listOf("\u2637" to "Arrange evenly", "\u229E" to "Arrange order", "\u29C9" to "Stack"),
             listOf("\u21BB" to "Restore"),
             listOf("\u2715" to "Close all"),
+            listOf("\u25C9" to "Head gestures", "\u2316" to "Recalibrate"),
         )
     } else {
         listOf(
@@ -556,6 +557,7 @@ private fun SimulatedTopWindowBar(
             listOf("\u2699" to "Gestures"),
             listOf("\u2190" to "Back", "\u2302" to "Home"),
             listOf("\u2715" to "Close all"),
+            listOf("\u25C9" to "Head gestures", "\u2316" to "Recalibrate"),
         )
     }
 
