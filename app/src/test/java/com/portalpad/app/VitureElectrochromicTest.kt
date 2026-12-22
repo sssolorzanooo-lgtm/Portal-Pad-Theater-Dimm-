@@ -6,6 +6,8 @@ import com.portalpad.app.viture.LookAwayDirection
 import com.portalpad.app.viture.LookDownElectrochromicDetector
 import com.portalpad.app.viture.LookDownPhase
 import com.portalpad.app.viture.ParkSource
+import com.portalpad.app.viture.VitureConnectionCoordinator
+import com.portalpad.app.viture.VitureConnectionRetryPolicy
 import com.portalpad.app.viture.VitureElectrochromicConfig
 import com.portalpad.app.viture.VitureGlassesController
 import com.portalpad.app.viture.VitureModels
@@ -1219,6 +1221,84 @@ class VitureElectrochromicTest {
         val reverted = detector.onPoseSample(-28f, 10f, 1.0f, cfg.copy(steadyAutoCenterIncludePitchRoll = false), nowMs = 11_000L, rawRollDeg = 12f)
         assertEquals(-28f, reverted.relativeElevationDeg ?: 0f, 0.01f)
         assertEquals(12f, reverted.relativeRollDeg ?: 0f, 0.01f)
+    }
+
+    @Test
+    fun connectionCoordinator_assignsUniqueIds_andDiscardsCancelledAttempt() {
+        val coord = VitureConnectionCoordinator()
+        val dev = "/dev/bus/usb/001/002"
+
+        val attempt1 = coord.beginAttempt(dev)
+        assertTrue(attempt1 > 0L)
+        assertTrue(coord.isAttemptActive(attempt1))
+        assertTrue(coord.isConnecting(dev))
+        // Duplicate connect while already connecting is suppressed
+        assertEquals(0L, coord.beginAttempt(dev))
+
+        // Early detach BEFORE activeDevice/markConnected is set MUST trigger disconnect
+        assertTrue(coord.onDetach(dev))
+        coord.cancelAll()
+        assertFalse(coord.isAttemptActive(attempt1))
+        assertFalse(coord.markConnected(attempt1, dev))
+
+        // A new attempt gets a strictly higher ID and is unaffected by the old attempt finishing
+        val attempt2 = coord.beginAttempt(dev)
+        assertTrue(attempt2 > attempt1)
+        assertTrue(coord.isAttemptActive(attempt2))
+        coord.finishConnecting(attempt1)
+        assertTrue(coord.isConnecting(dev))
+        assertTrue(coord.markConnected(attempt2, dev))
+        coord.finishConnecting(attempt2)
+        assertFalse(coord.isConnecting(dev))
+        assertTrue(coord.isConnectingOrConnected(dev))
+    }
+
+    @Test
+    fun connectionCoordinator_detachDuringRetry_cancelsPendingRetry() {
+        val coord = VitureConnectionCoordinator()
+        val dev = "/dev/bus/usb/001/003"
+
+        val attempt1 = coord.beginAttempt(dev)
+        assertTrue(coord.scheduleRetry(attempt1, dev))
+        coord.finishConnecting(attempt1)
+
+        // Detach while waiting for retry cancels retry and signals disconnect
+        assertTrue(coord.onDetach(dev))
+        assertFalse(coord.consumeRetry(dev))
+    }
+
+    @Test
+    fun connectionRetryPolicy_schedulesTwoDelayedRetries_thenStops() {
+        assertEquals(2, VitureConnectionRetryPolicy.MAX_RETRIES)
+        assertEquals(600L, VitureConnectionRetryPolicy.nextRetryDelayMs(0))
+        assertEquals(1500L, VitureConnectionRetryPolicy.nextRetryDelayMs(1))
+        assertNull(VitureConnectionRetryPolicy.nextRetryDelayMs(2))
+        assertNull(VitureConnectionRetryPolicy.nextRetryDelayMs(-1))
+    }
+
+    @Test
+    fun clearPoseHistory_wipesStalePoseForFreshCalibrationCapture() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(autoClearEnabled = true, lookAwayEnabled = true)
+
+        detector.onPoseSample(-15f, 40f, 1.0f, cfg, nowMs = 0L, rawRollDeg = 10f)
+        assertEquals(-15f, detector.lastSmoothedRawElevationDeg ?: 0f, 0.01f)
+        assertEquals(40f, detector.currentYawCenterDeg ?: 0f, 0.01f)
+
+        // Simulating head gestures disabled -> enabled: stale pose must be wiped cleanly
+        detector.clearPoseHistory()
+        assertNull(detector.lastSmoothedRawElevationDeg)
+        assertNull(detector.lastSmoothedRawYawDeg)
+        assertNull(detector.currentYawCenterDeg)
+        assertNull(detector.lastSmoothedRawRollDeg)
+
+        // First fresh live sample becomes straight-ahead 0° when calibrated to current pose
+        val recalCfg = cfg.copy(baselinePitchOffsetDeg = 5f, baselineRollOffsetDeg = -3f)
+        val fresh = detector.onPoseSample(5f, -70f, 1.0f, recalCfg, nowMs = 5_000L, rawRollDeg = -3f)
+        assertEquals(0f, fresh.relativeElevationDeg ?: 99f, 0.01f)
+        assertEquals(0f, fresh.relativeYawDeg ?: 99f, 0.01f)
+        assertEquals(0f, fresh.relativeRollDeg ?: 99f, 0.01f)
+        assertEquals(-70f, fresh.yawCenterOffsetDeg ?: 99f, 0.01f)
     }
 
     private fun quatAxisAngle(ax: Double, ay: Double, az: Double, angleRad: Double): FloatArray {

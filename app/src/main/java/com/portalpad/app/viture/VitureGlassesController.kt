@@ -18,6 +18,7 @@ import com.portalpad.app.data.SideModeConfig
 import com.portalpad.app.data.TheaterModeConfig
 import com.portalpad.app.service.BoundShellBackend
 import com.portalpad.app.service.MediaController
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +34,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -66,6 +68,11 @@ class VitureGlassesController(
     private val _state = MutableStateFlow(VitureRuntimeState(sdkAvailable = VitureSdkBridge.isAvailable))
     val state: StateFlow<VitureRuntimeState> = _state.asStateFlow()
 
+    private val connectionCoordinator = VitureConnectionCoordinator()
+    private val configLoadedDeferred = CompletableDeferred<Unit>()
+    @Volatile private var configLoaded: Boolean = false
+    @Volatile private var headGesturesEnabled: Boolean = true
+    @Volatile private var pendingCalibrationBaselineCapture: Boolean = false
     @Volatile private var currentConfig: VitureElectrochromicConfig = VitureElectrochromicConfig()
     @Volatile private var activeDevice: UsbDevice? = null
     @Volatile private var activeConnection: UsbDeviceConnection? = null
@@ -79,9 +86,6 @@ class VitureGlassesController(
     @Volatile private var filmVoltageConfirmed: Boolean = false
     @Volatile private var silentGrantInFlight: Boolean = false
     @Volatile private var pendingPopupAfterSilentGrant: Boolean = false
-    @Volatile private var pendingFallbackDeviceName: String? = null
-    @Volatile private var permissionPromptInFlightFor: String? = null
-    @Volatile private var connectingDeviceName: String? = null
     @Volatile private var started: Boolean = false
     @Volatile private var lookUpParkRequested: Boolean = false
     @Volatile private var clearLayoutRequested: Boolean = false
@@ -112,6 +116,7 @@ class VitureGlassesController(
     private var pollJob: Job? = null
     private var configJob: Job? = null
     private var silentGrantTimeoutJob: Job? = null
+    private var retryJob: Job? = null
     private var wearRecalibrateJob: Job? = null
 
     private val usbReceiver = object : BroadcastReceiver() {
@@ -126,9 +131,7 @@ class VitureGlassesController(
                 ACTION_USB_PERMISSION -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     if (device != null && isSupportedViture(device)) {
-                        if (permissionPromptInFlightFor == device.deviceName) {
-                            permissionPromptInFlightFor = null
-                        }
+                        connectionCoordinator.clearPermissionPromptIfMatches(device.deviceName)
                         cancelGraceFallbackTimer()
                         if (granted) {
                             connectToDevice(device)
@@ -152,24 +155,23 @@ class VitureGlassesController(
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     if (device != null) {
-                        if (permissionPromptInFlightFor == device.deviceName) {
-                            permissionPromptInFlightFor = null
-                        }
-                        if (pendingFallbackDeviceName == device.deviceName) {
+                        val hadFallback = connectionCoordinator.getFallbackDevice() == device.deviceName
+                        val shouldDisconnect = connectionCoordinator.onDetach(device.deviceName) ||
+                            activeDevice?.deviceName == device.deviceName
+                        if (hadFallback) {
                             cancelGraceFallbackTimer()
                         }
-                    }
-                    val cur = activeDevice
-                    if (device != null && cur != null && device.deviceName == cur.deviceName) {
-                        Log.i(TAG, "VITURE USB detached: PID=0x${device.productId.toString(16)}")
-                        disconnect("VITURE glasses disconnected")
+                        if (shouldDisconnect) {
+                            Log.i(TAG, "VITURE USB detached: PID=0x${device.productId.toString(16)}")
+                            disconnect("VITURE glasses disconnected")
+                        }
                     }
                 }
             }
         }
     }
 
-    /** Registers USB receivers, starts observing preferences, and performs an initial device scan. */
+    /** Registers USB receivers, loads saved preferences first, then performs an initial device scan. */
     fun start() {
         if (started) return
         started = true
@@ -191,16 +193,31 @@ class VitureGlassesController(
         }
 
         configJob = scope.launch {
-            prefs.vitureElectrochromicConfig.collectLatest { incoming ->
-                val sanitized = incoming.sanitized()
-                val prev = currentConfig
-                currentConfig = sanitized
-                handleConfigTransition(prev, sanitized)
+            var isFirstEmission = true
+            try {
+                prefs.vitureElectrochromicConfig.collectLatest { incoming ->
+                    val sanitized = incoming.sanitized()
+                    val prev = currentConfig
+                    currentConfig = sanitized
+                    if (isFirstEmission) {
+                        isFirstEmission = false
+                        configLoaded = true
+                        configLoadedDeferred.complete(Unit)
+                        // Silent scan only AFTER saved settings are loaded so IMU state is accurate.
+                        if (started) {
+                            scanAndConnect(requestPermissionIfMissing = false)
+                        }
+                    } else {
+                        handleConfigTransition(prev, sanitized)
+                    }
+                }
+            } finally {
+                if (!configLoaded) {
+                    configLoaded = true
+                    configLoadedDeferred.complete(Unit)
+                }
             }
         }
-
-        // Silent scan on launch (only auto-connect if permission was already granted).
-        scanAndConnect(requestPermissionIfMissing = false)
     }
 
     /** Scans connected USB devices for supported VITURE glasses. */
@@ -233,14 +250,19 @@ class VitureGlassesController(
             return
         }
 
-        // Already connected to this exact device.
-        if (activeDevice?.deviceName == device.deviceName && _state.value.isConnected) {
+        // Already connected or connecting to this exact device.
+        if (connectionCoordinator.isConnecting(device.deviceName) ||
+            (activeDevice?.deviceName == device.deviceName && _state.value.isConnected)
+        ) {
             return
         }
 
         if (mgr.hasPermission(device)) {
             cancelGraceFallbackTimer()
-            connectToDevice(device)
+            if (requestPermissionIfMissing) {
+                cancelPendingRetry()
+            }
+            connectToDevice(device, retryAttempt = 0)
         } else if (privilegedBackendProvider()?.isReady == true) {
             cancelGraceFallbackTimer()
             attemptSilentGrantThenConnect(device, requestPopupIfMissing = requestPermissionIfMissing)
@@ -270,7 +292,7 @@ class VitureGlassesController(
      */
     fun onUsbDeviceAttached(device: UsbDevice) {
         if (!VitureSdkBridge.isAvailable || !isSupportedViture(device)) return
-        if (connectingDeviceName == device.deviceName ||
+        if (connectionCoordinator.isConnecting(device.deviceName) ||
             (activeDevice?.deviceName == device.deviceName && _state.value.isConnected)
         ) {
             return
@@ -278,8 +300,9 @@ class VitureGlassesController(
         val mgr = usbManager ?: return
         if (mgr.hasPermission(device)) {
             cancelGraceFallbackTimer()
+            cancelPendingRetry()
             Log.i(TAG, "VITURE attached with permission granted: PID=0x${device.productId.toString(16)}")
-            connectToDevice(device)
+            connectToDevice(device, retryAttempt = 0)
         } else if (privilegedBackendProvider()?.isReady == true) {
             cancelGraceFallbackTimer()
             attemptSilentGrantThenConnect(device, requestPopupIfMissing = true)
@@ -304,16 +327,16 @@ class VitureGlassesController(
         if (!started || !VitureSdkBridge.isAvailable) return
         val mgr = usbManager ?: return
         val device = mgr.deviceList.values.firstOrNull { isSupportedViture(it) } ?: return
-        if (connectingDeviceName == device.deviceName ||
+        if (connectionCoordinator.isConnecting(device.deviceName) ||
             (activeDevice?.deviceName == device.deviceName && _state.value.isConnected)
         ) {
             cancelGraceFallbackTimer()
             return
         }
-        val hadPendingAttachFallback = pendingFallbackDeviceName == device.deviceName
+        val hadPendingAttachFallback = connectionCoordinator.getFallbackDevice() == device.deviceName
         cancelGraceFallbackTimer()
         if (mgr.hasPermission(device)) {
-            connectToDevice(device)
+            connectToDevice(device, retryAttempt = 0)
         } else {
             attemptSilentGrantThenConnect(
                 device = device,
@@ -323,11 +346,11 @@ class VitureGlassesController(
     }
 
     private fun scheduleGraceFallbackTimer(device: UsbDevice) {
-        if (pendingFallbackDeviceName == device.deviceName && silentGrantTimeoutJob?.isActive == true) {
+        if (connectionCoordinator.getFallbackDevice() == device.deviceName && silentGrantTimeoutJob?.isActive == true) {
             return
         }
         cancelGraceFallbackTimer()
-        pendingFallbackDeviceName = device.deviceName
+        connectionCoordinator.setFallbackDevice(device.deviceName)
         _state.update {
             it.copy(
                 connectionStatus = VitureConnectionStatus.CONNECTING,
@@ -338,14 +361,14 @@ class VitureGlassesController(
         }
         silentGrantTimeoutJob = scope.launch {
             delay(SILENT_GRANT_GRACE_TIMEOUT_MS)
-            if (pendingFallbackDeviceName != device.deviceName) return@launch
-            pendingFallbackDeviceName = null
+            if (connectionCoordinator.getFallbackDevice() != device.deviceName) return@launch
+            connectionCoordinator.setFallbackDevice(null)
             val mgr = usbManager ?: return@launch
             val stillAttached = mgr.deviceList.values.any { it.deviceName == device.deviceName }
             if (!stillAttached) return@launch
             if (activeDevice?.deviceName == device.deviceName && _state.value.isConnected) return@launch
             if (mgr.hasPermission(device)) {
-                connectToDevice(device)
+                connectToDevice(device, retryAttempt = 0)
             } else if (privilegedBackendProvider()?.isReady == true) {
                 attemptSilentGrantThenConnect(device, requestPopupIfMissing = true)
             } else {
@@ -358,7 +381,13 @@ class VitureGlassesController(
     private fun cancelGraceFallbackTimer() {
         silentGrantTimeoutJob?.cancel()
         silentGrantTimeoutJob = null
-        pendingFallbackDeviceName = null
+        connectionCoordinator.setFallbackDevice(null)
+    }
+
+    private fun cancelPendingRetry() {
+        retryJob?.cancel()
+        retryJob = null
+        connectionCoordinator.clearRetry()
     }
 
     private fun attemptSilentGrantThenConnect(device: UsbDevice, requestPopupIfMissing: Boolean) {
@@ -370,9 +399,10 @@ class VitureGlassesController(
         scope.launch(sdkDispatcher) {
             try {
                 val mgr = usbManager ?: return@launch
+                if (!mgr.deviceList.values.any { it.deviceName == device.deviceName }) return@launch
                 if (mgr.hasPermission(device)) {
                     pendingPopupAfterSilentGrant = false
-                    connectToDevice(device)
+                    connectToDevice(device, retryAttempt = 0)
                     return@launch
                 }
                 val backend = privilegedBackendProvider()
@@ -386,6 +416,7 @@ class VitureGlassesController(
                             userId = userId,
                         )
                     }.getOrDefault(false)
+                    if (!mgr.deviceList.values.any { it.deviceName == device.deviceName }) return@launch
                     val hasNow = mgr.hasPermission(device)
                     Log.i(
                         TAG,
@@ -393,13 +424,14 @@ class VitureGlassesController(
                     )
                     if (hasNow) {
                         pendingPopupAfterSilentGrant = false
-                        permissionPromptInFlightFor = null
-                        connectToDevice(device)
+                        connectionCoordinator.clearPermissionPromptIfMatches(device.deviceName)
+                        connectToDevice(device, retryAttempt = 0)
                         return@launch
                     }
                 }
                 val showPopup = pendingPopupAfterSilentGrant
                 pendingPopupAfterSilentGrant = false
+                if (!mgr.deviceList.values.any { it.deviceName == device.deviceName }) return@launch
                 if (showPopup) {
                     requestUsbPermissionPopup(mgr, device)
                 } else {
@@ -420,14 +452,14 @@ class VitureGlassesController(
 
     private fun requestUsbPermissionPopup(mgr: UsbManager, device: UsbDevice) {
         if (mgr.hasPermission(device)) {
-            permissionPromptInFlightFor = null
-            connectToDevice(device)
+            connectionCoordinator.clearPermissionPromptIfMatches(device.deviceName)
+            connectToDevice(device, retryAttempt = 0)
             return
         }
-        if (permissionPromptInFlightFor == device.deviceName) {
+        if (connectionCoordinator.getPermissionPromptDevice() == device.deviceName) {
             return
         }
-        permissionPromptInFlightFor = device.deviceName
+        connectionCoordinator.setPermissionPromptDevice(device.deviceName)
         _state.update {
             it.copy(
                 connectionStatus = VitureConnectionStatus.REQUESTING_PERMISSION,
@@ -444,7 +476,7 @@ class VitureGlassesController(
             flags,
         )
         runCatching { mgr.requestPermission(device, permIntent) }.onFailure { err ->
-            permissionPromptInFlightFor = null
+            connectionCoordinator.clearPermissionPromptIfMatches(device.deviceName)
             Log.w(TAG, "USB requestPermission failed: ${err.message}")
             _state.update {
                 it.copy(
@@ -581,15 +613,54 @@ class VitureGlassesController(
         lastPositiveFilmVoltage?.takeIf { it > LookDownElectrochromicDetector.CLEAR_EPSILON } ?: 1.0f
 
     /**
+     * Toggles the top-bar master switch for head gestures (Look-Down, Look-Away, Quick Look-Up, Right-Tilt)
+     * without wiping the user's saved per-gesture preferences. When transitioning from disabled -> enabled,
+     * runs a full recalibration and captures a fresh baseline once the IMU resumes.
+     */
+    fun toggleHeadGesturesEnabled(): Boolean {
+        val next = !headGesturesEnabled
+        setHeadGesturesEnabled(next)
+        return next
+    }
+
+    fun setHeadGesturesEnabled(enabled: Boolean) {
+        if (headGesturesEnabled == enabled) return
+        headGesturesEnabled = enabled
+        if (!enabled) {
+            pendingCalibrationBaselineCapture = false
+            wearRecalibrateJob?.cancel()
+            wearRecalibrateJob = null
+            val res = synchronized(detectorLock) { detector.onDisabled() }
+            applyDetectorDisableResult(res, closeImu = true)
+            _state.update {
+                it.copy(
+                    headGesturesEnabled = false,
+                    statusMessage = "Head gestures paused.",
+                )
+            }
+        } else {
+            _state.update { it.copy(headGesturesEnabled = true) }
+            recalibrateAndRestoreNormal(
+                reason = "head gestures enabled",
+                captureFreshPoseIfImuClosed = true,
+            )
+        }
+    }
+
+    /**
      * Unified recalibration entry point used by the top bar button, volume chord, wear sensor,
-     * 4-finger tap exit, and Settings calibrate button:
+     * 4-finger tap exit, head gesture re-enable, and Settings calibrate button:
      * 1. Cancels pending wear-sensor recalibration and all active gesture timers/windows.
      * 2. Restores the true pre-gesture layout snapshot (never a temporary gesture Side Mode) plus
      *    any paused media or muted audio.
      * 3. Turns electrochromic dim mode back ON to the last positive tint level (or 100% if unknown).
-     * 4. Zeros pitch, yaw, and roll baselines to the current smoothed pose.
+     * 4. Zeros pitch, yaw, and roll baselines to the current smoothed pose (or next live sample when
+     *    [captureFreshPoseIfImuClosed] is true and the IMU was paused).
      */
-    fun recalibrateAndRestoreNormal(reason: String = "manual"): Boolean {
+    fun recalibrateAndRestoreNormal(
+        reason: String = "manual",
+        captureFreshPoseIfImuClosed: Boolean = false,
+    ): Boolean {
         wearRecalibrateJob?.cancel()
         wearRecalibrateJob = null
 
@@ -598,6 +669,7 @@ class VitureGlassesController(
         val rawTarget = resolveRecalibrateTargetVoltage()
         val targetVoltage = snapVoltageToHardware(rawTarget, currentState.maxFilmLevel)
         val nowMs = SystemClock.elapsedRealtime()
+        val waitForFreshPose = captureFreshPoseIfImuClosed && !currentState.imuActive
 
         val result: LookDownElectrochromicDetector.UpdateResult
         val rawPitch: Float?
@@ -611,17 +683,21 @@ class VitureGlassesController(
                 lastSentFilmAtMs = nowMs
                 recalibrateGraceUntilMs = nowMs + RECALIBRATE_ECHO_GRACE_MS
             }
+            if (waitForFreshPose) {
+                detector.clearPoseHistory()
+                pendingCalibrationBaselineCapture = true
+            }
             result = detector.resetToNormalForCalibration(targetVoltage)
-            rawPitch = detector.lastSmoothedRawElevationDeg
-            rawYaw = detector.currentYawCenterDeg
-            rawRoll = detector.lastSmoothedRawRollDeg
+            rawPitch = if (waitForFreshPose) null else detector.lastSmoothedRawElevationDeg
+            rawYaw = if (waitForFreshPose) null else detector.currentYawCenterDeg
+            rawRoll = if (waitForFreshPose) null else detector.lastSmoothedRawRollDeg
             _state.update {
                 it.copy(
                     filmVoltage = if (supportsFilm) targetVoltage else it.filmVoltage,
-                    relativeElevationDeg = if (rawPitch != null) 0f else it.relativeElevationDeg,
-                    relativeYawDeg = if (rawYaw != null) 0f else it.relativeYawDeg,
-                    yawCenterOffsetDeg = rawYaw ?: it.yawCenterOffsetDeg,
-                    relativeRollDeg = if (rawRoll != null) 0f else it.relativeRollDeg,
+                    relativeElevationDeg = if (rawPitch != null || waitForFreshPose) 0f else it.relativeElevationDeg,
+                    relativeYawDeg = if (rawYaw != null || waitForFreshPose) 0f else it.relativeYawDeg,
+                    yawCenterOffsetDeg = rawYaw ?: if (waitForFreshPose) null else it.yawCenterOffsetDeg,
+                    relativeRollDeg = if (rawRoll != null || waitForFreshPose) 0f else it.relativeRollDeg,
                     lookDownPhase = result.phase,
                     clearTrigger = result.clearTrigger,
                     lookAwayDirection = result.lookAwayDirection,
@@ -631,6 +707,7 @@ class VitureGlassesController(
                     dwellProgress = result.dwellProgress,
                     steadyAutoCenterProgress = result.steadyAutoCenterProgress,
                     savedVoltageBeforeClear = result.savedVoltageBeforeClear,
+                    headGesturesEnabled = headGesturesEnabled,
                     statusMessage = "Recalibrated & restored normal view (dim ${kotlin.math.round(targetVoltage.coerceIn(0f, 1f) * 100f).toInt()}%) — $reason.",
                 )
             }
@@ -710,14 +787,16 @@ class VitureGlassesController(
 
     fun disconnect(message: String? = null) {
         cancelGraceFallbackTimer()
+        cancelPendingRetry()
         wearRecalibrateJob?.cancel()
         wearRecalibrateJob = null
         volumeChordDetector.reset()
         wearTracker.reset()
-        permissionPromptInFlightFor = null
         pendingPopupAfterSilentGrant = false
+        pendingCalibrationBaselineCapture = false
         pollJob?.cancel()
         pollJob = null
+        connectionCoordinator.cancelAll()
         exitLookUpParkAsync(targetVoltage = 0f, writeFilm = false)
         restoreClearSideModeAsync()
         synchronized(detectorLock) {
@@ -730,48 +809,66 @@ class VitureGlassesController(
         filmVoltageReadable = false
         filmVoltageConfirmed = false
         val oldConn = activeConnection
-        connectingDeviceName = null
         activeDevice = null
         activeConnection = null
 
         _state.update {
             VitureRuntimeState(
                 connectionStatus = VitureConnectionStatus.DISCONNECTED,
+                headGesturesEnabled = headGesturesEnabled,
                 sdkAvailable = VitureSdkBridge.isAvailable,
                 statusMessage = message,
             )
         }
 
         scope.launch(sdkDispatcher) {
-            VitureSdkBridge.close()
+            // Only close the global SDK bridge if no newer connection has already started.
+            if (activeDevice == null) {
+                VitureSdkBridge.close()
+            }
             runCatching { oldConn?.close() }
         }
     }
 
-    private fun connectToDevice(device: UsbDevice) {
+    private fun connectToDevice(device: UsbDevice, retryAttempt: Int = 0) {
         val mgr = usbManager ?: return
-        if (connectingDeviceName == device.deviceName ||
-            (activeDevice?.deviceName == device.deviceName && _state.value.isConnected)
-        ) {
-            return
-        }
-        connectingDeviceName = device.deviceName
+        val attemptId = connectionCoordinator.beginAttempt(
+            deviceName = device.deviceName,
+            allowReplace = retryAttempt > 0,
+        )
+        if (attemptId == 0L) return
+
+        val marketName = resolveMarketName(device.productId)
         _state.update {
             it.copy(
                 connectionStatus = VitureConnectionStatus.CONNECTING,
                 productId = device.productId,
-                marketName = resolveMarketName(device.productId),
-                statusMessage = "Connecting to ${resolveMarketName(device.productId)}…",
+                marketName = marketName,
+                headGesturesEnabled = headGesturesEnabled,
+                statusMessage = if (retryAttempt == 0) {
+                    "Connecting to $marketName…"
+                } else {
+                    "Retrying connection to $marketName ($retryAttempt/${VitureConnectionRetryPolicy.MAX_RETRIES})…"
+                },
             )
         }
 
         scope.launch(sdkDispatcher) {
             try {
+                // Ensure saved preferences are loaded before opening the device & deciding IMU state.
+                if (!configLoaded) {
+                    withTimeoutOrNull(CONFIG_LOAD_TIMEOUT_MS) {
+                        configLoadedDeferred.await()
+                    }
+                }
+                if (!connectionCoordinator.isAttemptActive(attemptId)) return@launch
+
                 pollJob?.cancel()
                 pollJob = null
                 wearRecalibrateJob?.cancel()
                 wearRecalibrateJob = null
                 wearTracker.reset()
+                pendingCalibrationBaselineCapture = false
                 VitureSdkBridge.close()
                 runCatching { activeConnection?.close() }
                 activeConnection = null
@@ -786,119 +883,213 @@ class VitureGlassesController(
                 }
 
                 val conn = runCatching { mgr.openDevice(device) }.getOrNull()
+                if (!connectionCoordinator.isAttemptActive(attemptId)) {
+                    runCatching { conn?.close() }
+                    return@launch
+                }
                 if (conn == null) {
-                    _state.update {
-                        it.copy(
-                            connectionStatus = VitureConnectionStatus.ERROR,
-                            statusMessage = "Could not open USB connection to glasses.",
-                        )
-                    }
+                    scheduleRetryOrReportError(
+                        device = device,
+                        attemptId = attemptId,
+                        failedRetryAttempt = retryAttempt,
+                        reason = "USB open failed",
+                        finalErrorMessage = "Could not open USB connection to glasses.",
+                    )
                     return@launch
                 }
 
                 val rc = VitureSdkBridge.open(device.productId, conn.fileDescriptor)
+                if (!connectionCoordinator.isAttemptActive(attemptId)) {
+                    VitureSdkBridge.close()
+                    runCatching { conn.close() }
+                    return@launch
+                }
                 if (rc != 0) {
                     runCatching { conn.close() }
-                    _state.update {
-                        it.copy(
-                            connectionStatus = VitureConnectionStatus.ERROR,
-                            statusMessage = "VITURE SDK init failed (code $rc).",
-                        )
-                    }
+                    scheduleRetryOrReportError(
+                        device = device,
+                        attemptId = attemptId,
+                        failedRetryAttempt = retryAttempt,
+                        reason = "SDK code $rc",
+                        finalErrorMessage = "VITURE SDK init failed (code $rc).",
+                    )
                     return@launch
                 }
 
+                if (!connectionCoordinator.markConnected(attemptId, device.deviceName)) {
+                    VitureSdkBridge.close()
+                    runCatching { conn.close() }
+                    return@launch
+                }
                 activeDevice = device
                 activeConnection = conn
 
                 val devType = VitureSdkBridge.getDeviceType()
                 val maxFilm = VitureSdkBridge.getMaxFilmLevel()
-            val reportedVoltage: Float? = if (maxFilm > 0) {
-                VitureSdkBridge.getCachedFilmVoltage().takeIf { it >= 0f }
-                    ?: VitureSdkBridge.readFilmVoltage().takeIf { it >= 0f }
-            } else {
-                0f
-            }
-            // Snapshot sequence AFTER initial read so only subsequent live hardware events count as manual toggles.
-            lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
-            // Seed wear sensor status without triggering an immediate recalibration on connect.
-            lastObservedWearSeq = VitureSdkBridge.getWearSequence()
-            wearTracker.onWearStatus(VitureSdkBridge.getWearStatus())
-            val marketName = resolveMarketName(device.productId)
+                val reportedVoltage: Float? = if (maxFilm > 0) {
+                    VitureSdkBridge.getCachedFilmVoltage().takeIf { it >= 0f }
+                        ?: VitureSdkBridge.readFilmVoltage().takeIf { it >= 0f }
+                } else {
+                    0f
+                }
+                if (!connectionCoordinator.isAttemptActive(attemptId)) {
+                    VitureSdkBridge.close()
+                    runCatching { conn.close() }
+                    activeDevice = null
+                    activeConnection = null
+                    return@launch
+                }
 
-            if (maxFilm <= 0) {
+                // Snapshot sequence AFTER initial read so only subsequent live hardware events count as manual toggles.
+                lastObservedFilmSeq = VitureSdkBridge.getFilmSequence()
+                // Seed wear sensor status without triggering an immediate recalibration on connect.
+                lastObservedWearSeq = VitureSdkBridge.getWearSequence()
+                wearTracker.onWearStatus(VitureSdkBridge.getWearStatus())
+
+                if (maxFilm <= 0) {
+                    _state.update {
+                        VitureRuntimeState(
+                            connectionStatus = VitureConnectionStatus.UNSUPPORTED_FILM,
+                            marketName = marketName,
+                            productId = device.productId,
+                            deviceType = devType,
+                            maxFilmLevel = 0,
+                            filmVoltage = 0f,
+                            headGesturesEnabled = headGesturesEnabled,
+                            sdkAvailable = true,
+                            statusMessage = "$marketName does not support electrochromic film.",
+                        )
+                    }
+                    return@launch
+                }
+
+                val hasPositiveInitial = reportedVoltage != null &&
+                    reportedVoltage > LookDownElectrochromicDetector.CLEAR_EPSILON
+                if (hasPositiveInitial) {
+                    rememberPositiveVoltage(reportedVoltage)
+                }
+                val effectiveVoltage = LookDownElectrochromicDetector.resolveInitialFilmVoltage(reportedVoltage)
+                filmVoltageReadable = true
+                filmVoltageConfirmed = hasPositiveInitial
+                val manualOffAtStart = synchronized(detectorLock) {
+                    detector.initializeFilmState(effectiveVoltage)
+                    detector.isTintManuallyOff
+                }
+                if (!hasPositiveInitial) {
+                    Log.i(
+                        TAG,
+                        "Startup film read was $reportedVoltage for $marketName — assuming Tinted (1.0f) until a live change arrives.",
+                    )
+                }
+
+                val anyEnabled = anyGestureEnabled(currentConfig)
+                var imuOpened = false
+                if (anyEnabled) {
+                    imuOpened = VitureSdkBridge.openImu() == 0
+                    if (!imuOpened) {
+                        Log.w(TAG, "openImu failed for $marketName (PID=0x${device.productId.toString(16)})")
+                    }
+                }
+                if (!connectionCoordinator.isAttemptActive(attemptId)) {
+                    VitureSdkBridge.close()
+                    runCatching { conn.close() }
+                    activeDevice = null
+                    activeConnection = null
+                    return@launch
+                }
+
                 _state.update {
                     VitureRuntimeState(
-                        connectionStatus = VitureConnectionStatus.UNSUPPORTED_FILM,
+                        connectionStatus = VitureConnectionStatus.CONNECTED,
                         marketName = marketName,
                         productId = device.productId,
                         deviceType = devType,
-                        maxFilmLevel = 0,
-                        filmVoltage = 0f,
+                        maxFilmLevel = maxFilm,
+                        filmVoltage = effectiveVoltage,
+                        lookDownPhase = when {
+                            manualOffAtStart -> LookDownPhase.PAUSED_TINT_OFF
+                            anyEnabled && imuOpened -> LookDownPhase.NORMAL_VIEWING
+                            else -> LookDownPhase.IDLE
+                        },
+                        tintManuallyOff = manualOffAtStart,
+                        imuActive = imuOpened,
+                        headGesturesEnabled = headGesturesEnabled,
                         sdkAvailable = true,
-                        statusMessage = "$marketName does not support electrochromic film.",
+                        statusMessage = if (!imuOpened && anyEnabled) {
+                            "Tint connected; head-tracking IMU unavailable in current glasses mode."
+                        } else if (!headGesturesEnabled) {
+                            "Connected — head gestures paused."
+                        } else {
+                            null
+                        },
                     )
                 }
-                return@launch
-            }
 
-            val hasPositiveInitial = reportedVoltage != null &&
-                reportedVoltage > LookDownElectrochromicDetector.CLEAR_EPSILON
-            if (hasPositiveInitial) {
-                rememberPositiveVoltage(reportedVoltage)
+                startPollingLoop(attemptId)
+            } finally {
+                connectionCoordinator.finishConnecting(attemptId)
             }
-            val effectiveVoltage = LookDownElectrochromicDetector.resolveInitialFilmVoltage(reportedVoltage)
-            filmVoltageReadable = true
-            filmVoltageConfirmed = hasPositiveInitial
-            val manualOffAtStart = synchronized(detectorLock) {
-                detector.initializeFilmState(effectiveVoltage)
-                detector.isTintManuallyOff
-            }
-            if (!hasPositiveInitial) {
-                Log.i(
-                    TAG,
-                    "Startup film read was $reportedVoltage for $marketName — assuming Tinted (1.0f) until a live change arrives.",
-                )
-            }
+        }
+    }
 
-            val anyEnabled = anyGestureEnabled(currentConfig)
-            var imuOpened = false
-            if (anyEnabled) {
-                imuOpened = VitureSdkBridge.openImu() == 0
-                if (!imuOpened) {
-                    Log.w(TAG, "openImu failed for $marketName (PID=0x${device.productId.toString(16)})")
-                }
-            }
-
+    private fun scheduleRetryOrReportError(
+        device: UsbDevice,
+        attemptId: Long,
+        failedRetryAttempt: Int,
+        reason: String,
+        finalErrorMessage: String,
+    ) {
+        if (!connectionCoordinator.isAttemptActive(attemptId)) return
+        val mgr = usbManager
+        val stillAttached = mgr?.deviceList?.values?.any { it.deviceName == device.deviceName } == true
+        if (!stillAttached) {
+            connectionCoordinator.cancelAll()
             _state.update {
                 VitureRuntimeState(
-                    connectionStatus = VitureConnectionStatus.CONNECTED,
-                    marketName = marketName,
-                    productId = device.productId,
-                    deviceType = devType,
-                    maxFilmLevel = maxFilm,
-                    filmVoltage = effectiveVoltage,
-                    lookDownPhase = when {
-                        manualOffAtStart -> LookDownPhase.PAUSED_TINT_OFF
-                        anyEnabled && imuOpened -> LookDownPhase.NORMAL_VIEWING
-                        else -> LookDownPhase.IDLE
-                    },
-                    tintManuallyOff = manualOffAtStart,
-                    imuActive = imuOpened,
-                    sdkAvailable = true,
-                    statusMessage = if (!imuOpened && anyEnabled) {
-                        "Tint connected; head-tracking IMU unavailable in current glasses mode."
-                    } else {
-                        null
-                    },
+                    connectionStatus = VitureConnectionStatus.DISCONNECTED,
+                    headGesturesEnabled = headGesturesEnabled,
+                    sdkAvailable = VitureSdkBridge.isAvailable,
+                    statusMessage = "VITURE glasses disconnected",
                 )
             }
-
-            startPollingLoop()
-            } finally {
-                if (connectingDeviceName == device.deviceName) {
-                    connectingDeviceName = null
-                }
+            return
+        }
+        val nextDelayMs = VitureConnectionRetryPolicy.nextRetryDelayMs(failedRetryAttempt)
+        if (nextDelayMs != null && mgr.hasPermission(device) && started &&
+            connectionCoordinator.scheduleRetry(attemptId, device.deviceName)
+        ) {
+            val nextRetryNumber = failedRetryAttempt + 1
+            Log.i(TAG, "VITURE connect failed ($reason); retrying $nextRetryNumber/${VitureConnectionRetryPolicy.MAX_RETRIES} in ${nextDelayMs}ms")
+            _state.update {
+                it.copy(
+                    connectionStatus = VitureConnectionStatus.CONNECTING,
+                    productId = device.productId,
+                    marketName = resolveMarketName(device.productId),
+                    headGesturesEnabled = headGesturesEnabled,
+                    statusMessage = "Connection failed ($reason) — retrying ($nextRetryNumber/${VitureConnectionRetryPolicy.MAX_RETRIES})…",
+                )
+            }
+            retryJob?.cancel()
+            retryJob = scope.launch {
+                delay(nextDelayMs)
+                if (!started) return@launch
+                if (!connectionCoordinator.consumeRetry(device.deviceName)) return@launch
+                val currentMgr = usbManager ?: return@launch
+                val stillPresent = currentMgr.deviceList.values.any { it.deviceName == device.deviceName }
+                if (!stillPresent || !currentMgr.hasPermission(device)) return@launch
+                if (activeDevice?.deviceName == device.deviceName && _state.value.isConnected) return@launch
+                connectToDevice(device, retryAttempt = nextRetryNumber)
+            }
+        } else {
+            Log.w(TAG, "VITURE connect failed permanently ($reason) after $failedRetryAttempt retries")
+            _state.update {
+                it.copy(
+                    connectionStatus = VitureConnectionStatus.ERROR,
+                    productId = device.productId,
+                    marketName = resolveMarketName(device.productId),
+                    headGesturesEnabled = headGesturesEnabled,
+                    statusMessage = finalErrorMessage,
+                )
             }
         }
     }
@@ -1316,12 +1507,12 @@ class VitureGlassesController(
         }
     }
 
-    private fun startPollingLoop() {
+    private fun startPollingLoop(attemptId: Long) {
         pollJob?.cancel()
         pollJob = scope.launch(sdkDispatcher) {
             var lastPoseSeq = -1f
             var lastFilmReadRetryMs = 0L
-            while (isActive && activeDevice != null) {
+            while (isActive && connectionCoordinator.isAttemptActive(attemptId) && activeDevice != null) {
                 val nowLoop = SystemClock.elapsedRealtime()
 
                 // 1) Sync hardware temple-button tint changes reported via GlassStateCallback first
@@ -1429,10 +1620,21 @@ class VitureGlassesController(
                             val rawYaw = LookDownElectrochromicDetector.normalizeYawDeg(snap, devType)
                             val rawRoll = LookDownElectrochromicDetector.normalizeRollDeg(snap, devType)
                             val now = SystemClock.elapsedRealtime()
-                            val loopConfig = currentConfig
+                            var capturedBaselineConfig: VitureElectrochromicConfig? = null
+                            val loopConfig: VitureElectrochromicConfig
                             var newVoltage: Float
                             var res: LookDownElectrochromicDetector.UpdateResult
                             synchronized(detectorLock) {
+                                if (pendingCalibrationBaselineCapture) {
+                                    pendingCalibrationBaselineCapture = false
+                                    val nextCfg = currentConfig.copy(
+                                        baselinePitchOffsetDeg = rawElev,
+                                        baselineRollOffsetDeg = rawRoll,
+                                    ).sanitized()
+                                    capturedBaselineConfig = nextCfg
+                                    currentConfig = nextCfg
+                                }
+                                loopConfig = currentConfig
                                 newVoltage = _state.value.filmVoltage
                                 val effectiveVoltageArg = when {
                                     !filmVoltageReadable -> -1f
@@ -1450,6 +1652,9 @@ class VitureGlassesController(
                                     nowMs = now,
                                     rawRollDeg = rawRoll,
                                 )
+                            }
+                            capturedBaselineConfig?.let { toPersist ->
+                                scope.launch { prefs.setVitureElectrochromicConfig(toPersist) }
                             }
                             if (res.action is LookDownElectrochromicDetector.Action.TriggerRecalibrate) {
                                 val triggerAct = res.action as LookDownElectrochromicDetector.Action.TriggerRecalibrate
@@ -1527,6 +1732,7 @@ class VitureGlassesController(
                                     }
                                 }
                             }
+                            if (!connectionCoordinator.isAttemptActive(attemptId)) break
                             _state.update {
                                 it.copy(
                                     filmVoltage = newVoltage,
@@ -1591,9 +1797,14 @@ class VitureGlassesController(
 
     fun release() {
         cancelGraceFallbackTimer()
+        cancelPendingRetry()
         wearRecalibrateJob?.cancel()
         wearRecalibrateJob = null
         configJob?.cancel()
+        if (!configLoaded) {
+            configLoaded = true
+            configLoadedDeferred.complete(Unit)
+        }
         pollJob?.cancel()
         if (started) {
             started = false
@@ -1605,18 +1816,22 @@ class VitureGlassesController(
         disconnect()
     }
 
+    private fun anyGestureEnabled(cfg: VitureElectrochromicConfig): Boolean =
+        headGesturesEnabled && hasIndividualGestureEnabled(cfg)
+
     companion object {
         private const val TAG = "VitureGlassesCtrl"
         private const val ACTION_USB_PERMISSION = "com.portalpad.app.viture.USB_PERMISSION"
         private const val REQUEST_CODE_USB_PERMISSION = 0x5649
         private const val PER_USER_RANGE = 100_000
         private const val SILENT_GRANT_GRACE_TIMEOUT_MS = 2500L
+        private const val CONFIG_LOAD_TIMEOUT_MS = 1500L
         private const val POLL_INTERVAL_MS = 50L
         private const val OWN_WRITE_ECHO_WINDOW_MS = 1200L
         private const val RECALIBRATE_ECHO_GRACE_MS = 900L
         private const val FILM_READ_RETRY_MS = 1000L
 
-        private fun anyGestureEnabled(cfg: VitureElectrochromicConfig): Boolean =
+        private fun hasIndividualGestureEnabled(cfg: VitureElectrochromicConfig): Boolean =
             cfg.autoClearEnabled ||
                 cfg.lookAwayEnabled ||
                 cfg.lookUpRecalibrateEnabled ||

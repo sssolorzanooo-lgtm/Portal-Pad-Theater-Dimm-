@@ -176,6 +176,20 @@ class LookDownElectrochromicDetector(
         resetSteadyAutoCenter()
     }
 
+    /** Clears cached pose samples and baselines so the next live IMU sample calibrates cleanly. */
+    fun clearPoseHistory() {
+        smoothedRawDeg = null
+        currentRelativeDeg = null
+        smoothedRawYawDeg = null
+        yawCenterDeg = null
+        currentRelativeYawDeg = null
+        smoothedRawRollDeg = null
+        currentRelativeRollDeg = null
+        yawClearStartMs = null
+        rearmYawWhenSafe = false
+        clearSessionBaselines()
+    }
+
     /** Clears in-memory session-only pitch/roll baselines and resets the stillness timer. */
     fun clearSessionBaselines() {
         sessionPitchBaselineDeg = null

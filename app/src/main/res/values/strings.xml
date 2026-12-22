@@ -58,6 +58,12 @@
     <string name="side_mode_all_modes_note">Applies to Air Mouse, Trackpad, and Remote. Resets to fullscreen on disconnect.</string>
     <string name="side_mode_cd">Side Mode dock options</string>
     <string name="theater_mode_cd">Theater Seating options</string>
+    <string name="recalibrate_normal_view_cd">Recalibrate and restore normal view</string>
+    <string name="recalibrate_short_label">Recalibrate</string>
+    <string name="head_gestures_on_cd">Head gestures enabled. Tap to pause look-down, look-away, and tilt gestures</string>
+    <string name="head_gestures_off_cd">Head gestures paused. Tap to enable and calibrate</string>
+    <string name="head_gestures_on_label">Gestures</string>
+    <string name="head_gestures_off_label">Gestures Off</string>
     <string name="theater_mode_menu_title">Theater Seating</string>
     <string name="theater_mode_off_option">Regular Fullscreen (Off)</string>
     <string name="theater_mode_off_subtitle">Return to standard full-panel display</string>

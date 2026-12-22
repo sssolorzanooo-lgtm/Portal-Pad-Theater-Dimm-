@@ -2317,6 +2317,16 @@ private fun TrackpadScreen(
             onRecalibrateClick = {
                 app.vitureGlasses.recalibrateAndRestoreNormal(reason = "top bar")
             },
+            showHeadGesturesToggle = vitureState.supportsElectrochromic,
+            headGesturesEnabled = vitureState.headGesturesEnabled,
+            onHeadGesturesToggleClick = {
+                val nowEnabled = app.vitureGlasses.toggleHeadGesturesEnabled()
+                if (previewMode) {
+                    previewCursor?.showAction(
+                        if (nowEnabled) "Head gestures enabled & calibrated" else "Head gestures paused",
+                    )
+                }
+            },
             onSelectMode = { selected ->
                 viewMode = selected
                 // Re-assert the volume MediaSession on every tab tap. Returning

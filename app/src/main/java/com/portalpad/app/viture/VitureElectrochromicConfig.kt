@@ -386,6 +386,7 @@ data class VitureRuntimeState(
     val dwellProgress: Float = 0f,
     val steadyAutoCenterProgress: Float = 0f,
     val imuActive: Boolean = false,
+    val headGesturesEnabled: Boolean = true,
     val sdkAvailable: Boolean = true,
     val statusMessage: String? = null,
 ) {
