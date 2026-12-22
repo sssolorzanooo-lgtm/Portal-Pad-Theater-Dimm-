@@ -2154,10 +2154,10 @@ private fun TrackpadScreen(
 
             override fun onFourFingerTap() {
                 if (previewMode) {
-                    previewCursor?.showAction("4-finger tap: Toggle Look-Up Pause & Dock")
+                    previewCursor?.showAction("4-finger tap: Recalibrate & Restore Normal View")
                     return
                 }
-                if (app.vitureGlasses.toggleLookUpParkFromFourFingerTap()) {
+                if (app.vitureGlasses.recalibrateFromFourFingerTap()) {
                     injector.notifyTouchpadOrAirMouseActive()
                     injector.buzz(longPress = false)
                 }

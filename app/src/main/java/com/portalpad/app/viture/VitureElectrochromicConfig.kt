@@ -34,24 +34,20 @@ data class VitureElectrochromicConfig(
     val lookAwayDwellMs: Int = DEFAULT_LOOK_AWAY_DWELL_MS,
     /** Time head must remain near center before restoring previous tint. */
     val lookAwayRestoreDwellMs: Int = DEFAULT_LOOK_AWAY_RESTORE_DWELL_MS,
-    /** Opt-in: latch gesture on looking up (clears tint, pauses media, parks in Side Mode). */
-    val lookUpToggleEnabled: Boolean = false,
-    /** Relative upward pitch required to trigger Look-Up toggle (positive deg). */
-    val lookUpAngleTriggerDeg: Float = DEFAULT_LOOK_UP_TRIGGER_ANGLE_DEG,
-    /** Relative pitch user must drop back below before another Look-Up toggle can fire. */
-    val lookUpRearmAngleDeg: Float = DEFAULT_LOOK_UP_REARM_ANGLE_DEG,
-    /** Time head must remain above [lookUpAngleTriggerDeg] before toggling Look-Up mode. */
-    val lookUpTriggerDwellMs: Int = DEFAULT_LOOK_UP_TRIGGER_DWELL_MS,
-    /** Target Side Mode corner while parked in Look-Up mode (defaults to Top Center). */
-    val lookUpSideCorner: SideCorner = SideCorner.TC,
-    /** Target Side Mode size percentage while parked in Look-Up mode (40–99%, default 50%). */
-    val lookUpSideSizePct: Int = DEFAULT_LOOK_UP_SIDE_SIZE_PCT,
-    /** Opt-in: mute audio while parked in Look-Up mode and restore on exit (default off). */
-    val lookUpMuteEnabled: Boolean = false,
-    /** Opt-in: require two quick upward glances within the window to activate Look-Up park. */
-    val lookUpDoubleTapEnabled: Boolean = false,
-    /** Allow a 4-finger trackpad / air mouse tap to toggle Look-Up Pause & Dock (default on). */
-    val lookUpFourFingerTapEnabled: Boolean = true,
+    /** Opt-in: quick upward glance arms recalibration, firing after head returns down and settles. */
+    val lookUpRecalibrateEnabled: Boolean = false,
+    /** Relative upward pitch required to trigger Quick Look-Up recalibrate (positive deg). */
+    val lookUpRecalibrateAngleDeg: Float = DEFAULT_LOOK_UP_RECALIBRATE_ANGLE_DEG,
+    /** Relative pitch user must drop back below before calibration countdown begins & to re-arm. */
+    val lookUpRecalibrateRearmAngleDeg: Float = DEFAULT_LOOK_UP_RECALIBRATE_REARM_ANGLE_DEG,
+    /** Quick upward glance dwell required to arm calibration (ms). */
+    val lookUpRecalibrateHoldMs: Int = DEFAULT_LOOK_UP_RECALIBRATE_HOLD_MS,
+    /** Delay after head returns below [lookUpRecalibrateRearmAngleDeg] before recalibrating (ms, default 1000). */
+    val lookUpRecalibrateSettleMs: Int = DEFAULT_LOOK_UP_RECALIBRATE_SETTLE_MS,
+    /** Opt-in: require two quick upward glances within the window to arm calibration. */
+    val lookUpRecalibrateDoubleEnabled: Boolean = false,
+    /** Allow a 4-finger trackpad / air mouse tap to always recalibrate & restore normal view (default on). */
+    val fourFingerRecalibrateEnabled: Boolean = true,
     /** Opt-in: latch gesture on right-shoulder head roll (clears tint, pauses media, parks in Side Mode). */
     val rightTiltToggleEnabled: Boolean = false,
     /** Relative right-shoulder roll required to trigger Right-Tilt toggle (positive deg). */
@@ -68,8 +64,6 @@ data class VitureElectrochromicConfig(
     val rightTiltMuteEnabled: Boolean = false,
     /** Opt-in: require two quick right-shoulder tilts within the window to activate Right-Tilt park. */
     val rightTiltDoubleTapEnabled: Boolean = false,
-    /** Allow a 4-finger trackpad / air mouse tap to exit Right-Tilt Pause & Dock (default on). */
-    val rightTiltFourFingerTapEnabled: Boolean = true,
     /** Opt-in: dock screen into Side Mode while Look-Down auto-clear is active (default off). */
     val lookDownSideModeEnabled: Boolean = false,
     /** Target Side Mode corner while Look-Down auto-clear is active (defaults to Top Center). */
@@ -115,13 +109,13 @@ data class VitureElectrochromicConfig(
             MIN_LOOK_AWAY_RESTORE_ANGLE_DEG,
             (away - MIN_HYSTERESIS_DEG).coerceAtLeast(MIN_LOOK_AWAY_RESTORE_ANGLE_DEG),
         )
-        val upTrigger = lookUpAngleTriggerDeg.coerceIn(
+        val upCalTrigger = lookUpRecalibrateAngleDeg.coerceIn(
             MIN_LOOK_UP_TRIGGER_ANGLE_DEG,
             MAX_LOOK_UP_TRIGGER_ANGLE_DEG,
         )
-        val upRearm = lookUpRearmAngleDeg.coerceIn(
+        val upCalRearm = lookUpRecalibrateRearmAngleDeg.coerceIn(
             MIN_LOOK_UP_REARM_ANGLE_DEG,
-            (upTrigger - MIN_HYSTERESIS_DEG).coerceAtLeast(MIN_LOOK_UP_REARM_ANGLE_DEG),
+            (upCalTrigger - MIN_HYSTERESIS_DEG).coerceAtLeast(MIN_LOOK_UP_REARM_ANGLE_DEG),
         )
         val rightTiltTrigger = rightTiltAngleTriggerDeg.coerceIn(
             MIN_LOOK_UP_TRIGGER_ANGLE_DEG,
@@ -145,13 +139,16 @@ data class VitureElectrochromicConfig(
                 MIN_LOOK_AWAY_RESTORE_DWELL_MS,
                 MAX_LOOK_AWAY_RESTORE_DWELL_MS,
             ),
-            lookUpAngleTriggerDeg = upTrigger,
-            lookUpRearmAngleDeg = upRearm,
-            lookUpTriggerDwellMs = lookUpTriggerDwellMs.coerceIn(
+            lookUpRecalibrateAngleDeg = upCalTrigger,
+            lookUpRecalibrateRearmAngleDeg = upCalRearm,
+            lookUpRecalibrateHoldMs = lookUpRecalibrateHoldMs.coerceIn(
                 MIN_LOOK_UP_TRIGGER_DWELL_MS,
                 MAX_LOOK_UP_TRIGGER_DWELL_MS,
             ),
-            lookUpSideSizePct = lookUpSideSizePct.coerceIn(MIN_LOOK_UP_SIDE_SIZE_PCT, MAX_LOOK_UP_SIDE_SIZE_PCT),
+            lookUpRecalibrateSettleMs = lookUpRecalibrateSettleMs.coerceIn(
+                MIN_LOOK_UP_RECALIBRATE_SETTLE_MS,
+                MAX_LOOK_UP_RECALIBRATE_SETTLE_MS,
+            ),
             rightTiltAngleTriggerDeg = rightTiltTrigger,
             rightTiltRearmAngleDeg = rightTiltRearm,
             rightTiltTriggerDwellMs = rightTiltTriggerDwellMs.coerceIn(
@@ -214,25 +211,25 @@ data class VitureElectrochromicConfig(
         ).sanitized()
     }
 
-    /** Convenience updater for look-up trigger angle that pulls re-arm angle down if needed. */
-    fun withLookUpTriggerAngle(newTriggerDeg: Float): VitureElectrochromicConfig {
+    /** Convenience updater for Quick Look-Up recalibrate trigger angle that pulls re-arm angle down if needed. */
+    fun withLookUpRecalibrateAngle(newTriggerDeg: Float): VitureElectrochromicConfig {
         val clampedTrigger = newTriggerDeg.coerceIn(MIN_LOOK_UP_TRIGGER_ANGLE_DEG, MAX_LOOK_UP_TRIGGER_ANGLE_DEG)
         val maxRearm = (clampedTrigger - MIN_HYSTERESIS_DEG).coerceAtLeast(MIN_LOOK_UP_REARM_ANGLE_DEG)
-        val adjustedRearm = if (lookUpRearmAngleDeg > maxRearm) maxRearm else lookUpRearmAngleDeg
+        val adjustedRearm = if (lookUpRecalibrateRearmAngleDeg > maxRearm) maxRearm else lookUpRecalibrateRearmAngleDeg
         return copy(
-            lookUpAngleTriggerDeg = clampedTrigger,
-            lookUpRearmAngleDeg = adjustedRearm,
+            lookUpRecalibrateAngleDeg = clampedTrigger,
+            lookUpRecalibrateRearmAngleDeg = adjustedRearm,
         ).sanitized()
     }
 
-    /** Convenience updater for look-up re-arm angle that pushes trigger angle up if needed. */
-    fun withLookUpRearmAngle(newRearmDeg: Float): VitureElectrochromicConfig {
+    /** Convenience updater for Quick Look-Up recalibrate re-arm angle that pushes trigger angle up if needed. */
+    fun withLookUpRecalibrateRearmAngle(newRearmDeg: Float): VitureElectrochromicConfig {
         val clampedRearm = newRearmDeg.coerceIn(MIN_LOOK_UP_REARM_ANGLE_DEG, MAX_LOOK_UP_REARM_ANGLE_DEG)
         val minTrigger = (clampedRearm + MIN_HYSTERESIS_DEG).coerceAtMost(MAX_LOOK_UP_TRIGGER_ANGLE_DEG)
-        val adjustedTrigger = if (lookUpAngleTriggerDeg < minTrigger) minTrigger else lookUpAngleTriggerDeg
+        val adjustedTrigger = if (lookUpRecalibrateAngleDeg < minTrigger) minTrigger else lookUpRecalibrateAngleDeg
         return copy(
-            lookUpAngleTriggerDeg = adjustedTrigger,
-            lookUpRearmAngleDeg = clampedRearm,
+            lookUpRecalibrateAngleDeg = adjustedTrigger,
+            lookUpRecalibrateRearmAngleDeg = clampedRearm,
         ).sanitized()
     }
 
@@ -273,6 +270,13 @@ data class VitureElectrochromicConfig(
         const val DEFAULT_LOOK_UP_REARM_ANGLE_DEG = 8f
         const val DEFAULT_LOOK_UP_TRIGGER_DWELL_MS = 450
         const val DEFAULT_LOOK_UP_SIDE_SIZE_PCT = 50
+
+        const val DEFAULT_LOOK_UP_RECALIBRATE_ANGLE_DEG = 18f
+        const val DEFAULT_LOOK_UP_RECALIBRATE_REARM_ANGLE_DEG = 8f
+        const val DEFAULT_LOOK_UP_RECALIBRATE_HOLD_MS = 300
+        const val DEFAULT_LOOK_UP_RECALIBRATE_SETTLE_MS = 1000
+        const val MIN_LOOK_UP_RECALIBRATE_SETTLE_MS = 300
+        const val MAX_LOOK_UP_RECALIBRATE_SETTLE_MS = 3000
 
         const val MIN_LOOK_DOWN_ANGLE_DEG = -45f
         const val MAX_LOOK_DOWN_ANGLE_DEG = -12f
@@ -323,9 +327,9 @@ enum class LookDownPhase {
     CLEARED_LOOKING_DOWN,
     CLEARED_LOOKING_AWAY,
     PENDING_RESTORE,
-    PENDING_LOOK_UP,
-    AWAITING_SECOND_LOOK_UP,
-    PARKED_LOOK_UP,
+    PENDING_LOOK_UP_CALIBRATE,
+    AWAITING_SECOND_LOOK_UP_CALIBRATE,
+    PENDING_LOOK_UP_CALIBRATE_SETTLE,
     PENDING_RIGHT_TILT,
     AWAITING_SECOND_RIGHT_TILT,
     PARKED_RIGHT_TILT,
@@ -333,7 +337,6 @@ enum class LookDownPhase {
 
 enum class ParkSource {
     NONE,
-    LOOK_UP,
     RIGHT_TILT,
 }
 

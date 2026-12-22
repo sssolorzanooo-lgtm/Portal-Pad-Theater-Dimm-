@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ScreenRotation
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -79,7 +78,6 @@ internal fun VitureRightTiltSectionBlock(
     onSizeChange: (Int) -> Unit,
     onMuteToggle: (Boolean) -> Unit,
     onDoubleTapToggle: (Boolean) -> Unit,
-    onFourFingerTapToggle: (Boolean) -> Unit,
     onTriggerAngleChange: (Float) -> Unit,
     onRearmAngleChange: (Float) -> Unit,
     onTriggerDwellChange: (Int) -> Unit,
@@ -201,50 +199,6 @@ internal fun VitureRightTiltSectionBlock(
                     config = config,
                     state = state,
                 )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(PhoneSurfaceVariant.copy(alpha = 0.65f))
-                        .clickable { onFourFingerTapToggle(!config.rightTiltFourFingerTapEnabled) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("viture_right_tilt_four_finger_row"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.TouchApp,
-                        contentDescription = null,
-                        tint = if (config.rightTiltFourFingerTapEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "4-finger trackpad / air mouse tap",
-                            color = PhoneOnSurface,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Exit any active gesture mode back to normal view with dim mode & recalibration.",
-                            color = PhoneOnSurfaceDim,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    Switch(
-                        checked = config.rightTiltFourFingerTapEnabled,
-                        onCheckedChange = onFourFingerTapToggle,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = PhoneOnSurface,
-                            checkedTrackColor = PhonePrimary,
-                            uncheckedThumbColor = PhoneOnSurfaceMuted,
-                            uncheckedTrackColor = PhoneSurfaceElevated,
-                        ),
-                        modifier = Modifier.testTag("viture_right_tilt_four_finger_switch"),
-                    )
-                }
 
                 Text(
                     text = "Docked position",
