@@ -288,7 +288,7 @@ class LookDownElectrochromicDetector(
                 writeFilm = restoreVoltage != null,
                 source = activeSource,
             )
-            restoreVoltage != null && isClearedPhase(phase) -> Action.RestoreFilm(restoreVoltage)
+            restoreVoltage != null && (isClearedPhase(phase) || isClearedPhaseForFallback()) -> Action.RestoreFilm(restoreVoltage)
             else -> Action.None
         }
         clearTrigger = ClearTrigger.NONE

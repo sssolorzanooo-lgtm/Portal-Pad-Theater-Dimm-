@@ -393,23 +393,6 @@ class TopWindowBarOverlay(
                 listOf(btnClose),
             )
         } else {
-            val btnGestureControls = iconControlButton(
-                com.portalpad.app.R.drawable.ic_gesture_controls,
-                "Open Gesture controls on phone",
-            ) {
-                launchGestureControlsOnPhone()
-            }
-            val btnBack = controlButton("\u2190", "Back") {           // ←
-                injector.backGuarded()
-            }
-            val btnHome = controlButton("\u2302", "Home") {           // ⌂
-                // Same behavior as the trackpad's Home-on-wallpaper-default
-                // (field request): dismisses the widget overlay if it's up,
-                // else lays the wallpaper backdrop. This bar only shows in
-                // non-desktop mode, where the minimize-all pass is skipped, so
-                // the wallpaper outcome is identical to the old direct call.
-                com.portalpad.app.service.PortalPadForegroundService.goHomeWallpaper()
-            }
             val btnClose = controlButton("\u2715", "Close all") {         // ✕
                 showCloseAllConfirm()
             }
@@ -422,8 +405,6 @@ class TopWindowBarOverlay(
             // only exist in desktop mode.
             listOf(
                 listOf(modeSwitchButton()),
-                listOf(btnGestureControls),
-                listOf(btnBack, btnHome),
                 listOf(btnClose),
             )
         }
@@ -449,7 +430,7 @@ class TopWindowBarOverlay(
                     display = display,
                     message = if (nowEnabled) "Head gestures enabled & calibrated" else "Head gestures paused",
                     durationMs = 1400L,
-                    strokeColor = (if (nowEnabled) "#2DD4BF" else "#F59E0B").toColorInt(),
+                    compactPill = true,
                 )
             }
             val btnVitureRecalibrate = iconControlButton(
@@ -462,7 +443,7 @@ class TopWindowBarOverlay(
                     display = display,
                     message = "Recalibrated",
                     durationMs = 1400L,
-                    strokeColor = "#2DD4BF".toColorInt(),
+                    compactPill = true,
                 )
             }
             vitureGesturesButton = btnVitureGestures
@@ -1035,47 +1016,6 @@ class TopWindowBarOverlay(
             )
             Log.d(TAG, "top-bar: launched WindowLimitActivity (manage) on phone")
         }.onFailure { Log.e(TAG, "manage-on-phone launch failed", it) }
-    }
-
-    /**
-     * Theater-only shortcut that brings the phone to Remote > Gesture without
-     * changing the user's selected gesture preset. The live bridge handles an
-     * already-composed phone interface, while its pending flag carries the same
-     * request through a cold activity launch.
-     */
-    private fun launchGestureControlsOnPhone() {
-        val app = com.portalpad.app.PortalPadApp.instance
-        com.portalpad.app.TrackpadActivity.requestGestureControls()
-        runCatching {
-            val opts = android.app.ActivityOptions.makeBasic()
-                .setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY)
-            app.startActivity(
-                android.content.Intent(app, com.portalpad.app.TrackpadActivity::class.java)
-                    .putExtra(
-                        com.portalpad.app.TrackpadActivity.EXTRA_MODE,
-                        com.portalpad.app.TrackpadActivity.MODE_MEDIA,
-                    )
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                opts.toBundle(),
-            )
-            com.portalpad.app.presentation.GlassesToast.show(
-                app,
-                display,
-                "Gesture controls opened on phone",
-                2500L,
-            )
-            Log.d(TAG, "top-bar: opened Remote > Gesture on phone")
-        }.onFailure {
-            Log.e(TAG, "gesture-controls-on-phone launch failed", it)
-            runCatching {
-                com.portalpad.app.presentation.GlassesToast.show(
-                    app,
-                    display,
-                    "Could not open Gesture controls",
-                    2500L,
-                )
-            }
-        }
     }
 
     /** Open the window-ordering screen on the phone (ArrangeWindowsActivity).

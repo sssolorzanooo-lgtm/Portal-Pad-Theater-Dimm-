@@ -919,13 +919,13 @@ internal fun VitureElectrochromicCardBody(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Volume Up + Down chord",
+                    text = "Triple Volume Up",
                     color = PhoneOnSurface,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Press both volume keys together while PortalPad is open on your phone.",
+                    text = "Press Volume Up 3 times within 1.1 seconds while PortalPad is open on your phone.",
                     color = PhoneOnSurfaceDim,
                     style = MaterialTheme.typography.labelSmall,
                 )

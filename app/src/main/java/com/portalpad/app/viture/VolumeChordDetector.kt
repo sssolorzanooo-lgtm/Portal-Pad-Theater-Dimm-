@@ -1,37 +1,30 @@
 package com.portalpad.app.viture
 
-import kotlin.math.abs
-
 /**
- * Detects a simultaneous Volume Up + Volume Down press while PortalPad is open and in view.
+ * Detects a quick triple press of Volume Up (3 presses within [tripleTapWindowMs]) while PortalPad
+ * is open and in view on the phone.
  *
- * Pure Kotlin (no Android framework dependency) so chord timing and edge cases are directly
- * unit-testable. Single volume presses pass straight through; once both buttons are pressed
- * within [chordWindowMs], the chord fires once and suppresses repeats/releases until both keys
- * are lifted.
+ * Pure Kotlin (no Android framework dependency) so timing and edge cases are directly unit-testable.
+ * Key repeats (holding Volume Up to raise volume), Volume Down presses, and key releases always
+ * pass straight through. Once the 3rd fresh press arrives inside the window, timestamps clear so
+ * a stray 4th tap does not re-trigger.
  */
 class VolumeChordDetector(
-    private val chordWindowMs: Long = DEFAULT_CHORD_WINDOW_MS,
+    private val tripleTapWindowMs: Long = DEFAULT_TRIPLE_TAP_WINDOW_MS,
 ) {
     enum class Result {
         /** Pass the event through to normal system volume handling. */
         PASS_THROUGH,
-        /** Swallow the event as part of an active chord without re-firing. */
+        /** Swallow the event without re-firing. */
         CONSUMED,
-        /** Chord just triggered: swallow the event and run recalibration once. */
+        /** Triple Volume Up just triggered: swallow this event and run recalibration once. */
         TRIGGERED,
     }
 
-    private var upDownAtMs: Long? = null
-    private var downDownAtMs: Long? = null
-    private var chordConsumingUp: Boolean = false
-    private var chordConsumingDown: Boolean = false
+    private val upPressTimestampsMs = ArrayDeque<Long>()
 
     fun reset() {
-        upDownAtMs = null
-        downDownAtMs = null
-        chordConsumingUp = false
-        chordConsumingDown = false
+        upPressTimestampsMs.clear()
     }
 
     fun onKeyEvent(
@@ -40,58 +33,26 @@ class VolumeChordDetector(
         eventTimeMs: Long,
         repeatCount: Int = 0,
     ): Result {
-        val isUpKey = keyCode == KEYCODE_VOLUME_UP
-        val isDownKey = keyCode == KEYCODE_VOLUME_DOWN
-        if (!isUpKey && !isDownKey) {
+        if (keyCode != KEYCODE_VOLUME_UP || action != ACTION_DOWN || repeatCount > 0) {
             return Result.PASS_THROUGH
         }
 
-        if (action == ACTION_DOWN) {
-            if (repeatCount > 0) {
-                val consuming = if (isUpKey) chordConsumingUp else chordConsumingDown
-                return if (consuming) Result.CONSUMED else Result.PASS_THROUGH
-            }
-            if (isUpKey) {
-                upDownAtMs = eventTimeMs
-                val otherDownAt = downDownAtMs
-                if (!chordConsumingUp && !chordConsumingDown &&
-                    otherDownAt != null &&
-                    abs(eventTimeMs - otherDownAt) <= chordWindowMs
-                ) {
-                    chordConsumingUp = true
-                    chordConsumingDown = true
-                    return Result.TRIGGERED
-                }
-                return if (chordConsumingUp) Result.CONSUMED else Result.PASS_THROUGH
-            } else {
-                downDownAtMs = eventTimeMs
-                val otherDownAt = upDownAtMs
-                if (!chordConsumingUp && !chordConsumingDown &&
-                    otherDownAt != null &&
-                    abs(eventTimeMs - otherDownAt) <= chordWindowMs
-                ) {
-                    chordConsumingUp = true
-                    chordConsumingDown = true
-                    return Result.TRIGGERED
-                }
-                return if (chordConsumingDown) Result.CONSUMED else Result.PASS_THROUGH
-            }
+        // Guard against non-monotonic timestamps from synthetic or resumed streams.
+        val last = upPressTimestampsMs.lastOrNull()
+        if (last != null && eventTimeMs < last) {
+            upPressTimestampsMs.clear()
         }
 
-        if (action == ACTION_UP) {
-            return if (isUpKey) {
-                upDownAtMs = null
-                val wasConsumed = chordConsumingUp
-                chordConsumingUp = false
-                if (wasConsumed) Result.CONSUMED else Result.PASS_THROUGH
-            } else {
-                downDownAtMs = null
-                val wasConsumed = chordConsumingDown
-                chordConsumingDown = false
-                if (wasConsumed) Result.CONSUMED else Result.PASS_THROUGH
-            }
+        val cutoff = eventTimeMs - tripleTapWindowMs
+        while (upPressTimestampsMs.isNotEmpty() && upPressTimestampsMs.first() < cutoff) {
+            upPressTimestampsMs.removeFirst()
         }
 
+        upPressTimestampsMs.addLast(eventTimeMs)
+        if (upPressTimestampsMs.size >= REQUIRED_TAPS) {
+            upPressTimestampsMs.clear()
+            return Result.TRIGGERED
+        }
         return Result.PASS_THROUGH
     }
 
@@ -100,6 +61,7 @@ class VolumeChordDetector(
         const val KEYCODE_VOLUME_DOWN = 25
         const val ACTION_DOWN = 0
         const val ACTION_UP = 1
-        const val DEFAULT_CHORD_WINDOW_MS = 250L
+        const val REQUIRED_TAPS = 3
+        const val DEFAULT_TRIPLE_TAP_WINDOW_MS = 1100L
     }
 }

@@ -580,9 +580,9 @@ class VitureGlassesController(
     }
 
     /**
-     * Handles phone Volume Up / Volume Down key events while PortalPad is open and in view.
-     * Pressing both together within [VolumeChordDetector.DEFAULT_CHORD_WINDOW_MS] recalibrates
-     * and restores normal viewing with dim mode on. Returns `true` when consumed as part of a chord.
+     * Handles phone Volume Up key events while PortalPad is open and in view.
+     * Pressing Volume Up 3 times within [VolumeChordDetector.DEFAULT_TRIPLE_TAP_WINDOW_MS] (1.1s)
+     * recalibrates and restores normal viewing with dim mode on.
      */
     fun handleVolumeKeyEvent(event: KeyEvent, onTriggered: (() -> Unit)? = null): Boolean {
         if (!currentConfig.volumeChordRecalibrateEnabled ||
@@ -600,7 +600,8 @@ class VitureGlassesController(
             )
         ) {
             VolumeChordDetector.Result.TRIGGERED -> {
-                recalibrateAndRestoreNormal(reason = "volume chord")
+                recalibrateAndRestoreNormal(reason = "triple volume up")
+                onExternalToast?.invoke("Recalibrated", CALIBRATION_TOAST_MS)
                 onTriggered?.invoke()
                 true
             }
@@ -999,6 +1000,7 @@ class VitureGlassesController(
                     return@launch
                 }
 
+                val offHeadAtStart = wearTracker.isNotWorn
                 _state.update {
                     VitureRuntimeState(
                         connectionStatus = VitureConnectionStatus.CONNECTED,
@@ -1009,17 +1011,21 @@ class VitureGlassesController(
                         filmVoltage = effectiveVoltage,
                         lookDownPhase = when {
                             manualOffAtStart -> LookDownPhase.PAUSED_TINT_OFF
+                            offHeadAtStart -> LookDownPhase.IDLE
                             anyEnabled && imuOpened -> LookDownPhase.NORMAL_VIEWING
                             else -> LookDownPhase.IDLE
                         },
                         tintManuallyOff = manualOffAtStart,
                         imuActive = imuOpened,
                         headGesturesEnabled = headGesturesEnabled,
+                        suspendedByWear = offHeadAtStart,
                         sdkAvailable = true,
                         statusMessage = if (!imuOpened && anyEnabled) {
                             "Tint connected; head-tracking IMU unavailable in current glasses mode."
                         } else if (!headGesturesEnabled) {
                             "Connected — head gestures paused."
+                        } else if (offHeadAtStart) {
+                            "Connected — gestures paused while glasses are off."
                         } else {
                             null
                         },
@@ -1254,6 +1260,30 @@ class VitureGlassesController(
                 _state.update { it.copy(imuActive = false) }
             }
         }
+    }
+
+    /**
+     * Suspends head gestures while the wear sensor reports `not worn` (`0`) without overwriting
+     * the user's [headGesturesEnabled] preference. Cancels any pending timers, clears stale pose
+     * history, exits any gesture-driven clear/parked mode, and restores normal viewing tint.
+     */
+    private fun suspendGesturesForNotWorn() {
+        wearRecalibrateJob?.cancel()
+        wearRecalibrateJob = null
+        pendingCalibrationBaselineCapture = false
+        val res = synchronized(detectorLock) {
+            detector.clearPoseHistory()
+            detector.onDisabled()
+        }
+        applyDetectorDisableResult(res, closeImu = false)
+        _state.update {
+            it.copy(
+                suspendedByWear = true,
+                headGesturesEnabled = headGesturesEnabled,
+                statusMessage = if (headGesturesEnabled) "Gestures paused — glasses not worn." else it.statusMessage,
+            )
+        }
+        Log.i(TAG, "Wear sensor reported NOT WORN — suspended gestures and restored normal tint")
     }
 
     private fun syncClearSideModeAsync(
@@ -1580,37 +1610,50 @@ class VitureGlassesController(
                     }
                 }
 
-                // 2b) Track VITURE Gen2 wear-sensor transitions (0 -> 1 schedules recalibration after 1s settle).
+                // 2b) Track VITURE Gen2 wear-sensor transitions:
+                //     - 1 -> 0: suspend head gestures and restore normal tint without changing user preference.
+                //     - 0 -> 1: resume gestures (if previously enabled) and optionally recalibrate after 1s settle.
                 val wearSeq = VitureSdkBridge.getWearSequence()
                 if (wearSeq != lastObservedWearSeq) {
                     lastObservedWearSeq = wearSeq
                     val wearStatus = VitureSdkBridge.getWearStatus()
                     when (wearTracker.onWearStatus(wearStatus)) {
                         WearStatusTracker.Decision.SCHEDULE_RECALIBRATE -> {
-                            if (currentConfig.wearAutoRecalibrateEnabled) {
+                            synchronized(detectorLock) {
+                                detector.clearPoseHistory()
+                            }
+                            _state.update {
+                                it.copy(
+                                    suspendedByWear = false,
+                                    statusMessage = if (headGesturesEnabled) null else it.statusMessage,
+                                )
+                            }
+                            Log.i(TAG, "Wear sensor reported WORN — resuming gestures (enabled=$headGesturesEnabled)")
+                            if (currentConfig.wearAutoRecalibrateEnabled && headGesturesEnabled) {
                                 wearRecalibrateJob?.cancel()
                                 wearRecalibrateJob = scope.launch {
                                     delay(WearStatusTracker.SETTLE_DELAY_MS)
                                     if (currentConfig.wearAutoRecalibrateEnabled &&
+                                        headGesturesEnabled &&
                                         activeDevice != null &&
                                         wearTracker.currentStatus == WearStatusTracker.STATUS_WORN
                                     ) {
                                         recalibrateAndRestoreNormal(reason = "glasses worn")
+                                        onExternalToast?.invoke("Recalibrated", CALIBRATION_TOAST_MS)
                                     }
                                 }
                             }
                         }
                         WearStatusTracker.Decision.CANCEL_PENDING -> {
-                            wearRecalibrateJob?.cancel()
-                            wearRecalibrateJob = null
+                            suspendGesturesForNotWorn()
                         }
                         WearStatusTracker.Decision.NONE -> Unit
                     }
                 }
 
-                // 3) Feed head-pose elevation, yaw & roll into the unified detector.
+                // 3) Feed head-pose elevation, yaw & roll into the unified detector (only when not off-head).
                 val anyEnabled = anyGestureEnabled(currentConfig)
-                if (anyEnabled && _state.value.imuActive) {
+                if (anyEnabled && _state.value.imuActive && !wearTracker.isNotWorn) {
                     val snap = VitureSdkBridge.getPoseSnapshot()
                     if (snap != null && snap.size >= 9) {
                         val seq = snap[8]

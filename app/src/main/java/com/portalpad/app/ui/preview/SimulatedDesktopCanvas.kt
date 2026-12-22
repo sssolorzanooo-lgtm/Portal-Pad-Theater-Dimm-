@@ -554,8 +554,6 @@ private fun SimulatedTopWindowBar(
     } else {
         listOf(
             listOf("M" to "Mode"),
-            listOf("\u2699" to "Gestures"),
-            listOf("\u2190" to "Back", "\u2302" to "Home"),
             listOf("\u2715" to "Close all"),
             listOf("\u25C9" to "Head gestures", "\u2316" to "Recalibrate"),
         )

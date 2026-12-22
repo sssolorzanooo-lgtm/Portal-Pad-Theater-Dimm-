@@ -72,7 +72,7 @@ class PortalPadApp : Application() {
                     display = targetDisplay,
                     message = message,
                     durationMs = durationMs,
-                    strokeColor = android.graphics.Color.parseColor("#2DD4BF"),
+                    compactPill = true,
                 )
             },
         )

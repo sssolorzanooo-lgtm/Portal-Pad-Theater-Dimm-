@@ -51,6 +51,7 @@ object GlassesToast {
         durationMs: Long = 3500L,
         title: String? = null,
         strokeColor: Int? = null,
+        compactPill: Boolean = false,
     ) {
         mainHandler.post {
             dismissNow()
@@ -113,6 +114,37 @@ object GlassesToast {
                     full,
                 )
                 rootView = card
+            } else if (compactPill) {
+                // Compact tooltip pill matching DockTooltip / TopWindowBarOverlay.showTooltip
+                // (pinned 2.25 density: 13sp normal white text, #E616161B fill,
+                // 10dp corners, 10dp H / 5dp V padding, 1dp #DC2626 crimson stroke).
+                val pillDensity = 2.25f
+                val maxPillW = (w * 0.85f).toInt()
+                val pillView = TextView(ctx).apply {
+                    text = message
+                    setTextColor("#FFFFFF".toColorInt())
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 13f * pillDensity)
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                    gravity = Gravity.CENTER
+                    maxLines = 2
+                    val padH = (10f * pillDensity).toInt()
+                    val padV = (5f * pillDensity).toInt()
+                    setPadding(padH, padV, padH, padV)
+                    background = GradientDrawable().apply {
+                        cornerRadius = 10f * pillDensity
+                        setColor("#E616161B".toColorInt())
+                        setStroke(
+                            (1f * pillDensity).toInt().coerceAtLeast(1),
+                            strokeColor ?: "#DC2626".toColorInt(),
+                        )
+                    }
+                }
+                pillView.measure(
+                    View.MeasureSpec.makeMeasureSpec(maxPillW, View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.UNSPECIFIED,
+                )
+                boxW = pillView.measuredWidth.coerceIn(1, maxPillW)
+                rootView = pillView
             } else {
                 // Plain single-line toast (unchanged).
                 boxW = (w * 0.72f).toInt()
@@ -129,7 +161,7 @@ object GlassesToast {
                         cornerRadius = 24f * density
                         setColor("#F216161B".toColorInt())
                         // Crimson red by default matching the app theme; callers can
-                        // pass a custom accent (e.g. teal for calibration feedback).
+                        // pass a custom accent if needed.
                         setStroke((2 * density).toInt(), strokeColor ?: "#DC2626".toColorInt())
                     }
                     elevation = 24f * density
@@ -150,6 +182,7 @@ object GlassesToast {
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.CENTER
+                if (compactPill) windowAnimations = 0
             }
 
             runCatching {

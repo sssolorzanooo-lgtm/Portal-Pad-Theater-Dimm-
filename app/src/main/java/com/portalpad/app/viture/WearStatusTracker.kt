@@ -18,6 +18,9 @@ class WearStatusTracker {
 
     val currentStatus: Int get() = lastStatus
 
+    /** True only when the wear sensor explicitly reports not worn (`0`); unknown (`-1`) stays active. */
+    val isNotWorn: Boolean get() = lastStatus == STATUS_NOT_WORN
+
     fun reset() {
         lastStatus = STATUS_UNKNOWN
     }
@@ -30,7 +33,7 @@ class WearStatusTracker {
         lastStatus = status
         return when {
             prev == STATUS_NOT_WORN && status == STATUS_WORN -> Decision.SCHEDULE_RECALIBRATE
-            prev == STATUS_WORN && status == STATUS_NOT_WORN -> Decision.CANCEL_PENDING
+            prev != STATUS_NOT_WORN && status == STATUS_NOT_WORN -> Decision.CANCEL_PENDING
             else -> Decision.NONE
         }
     }

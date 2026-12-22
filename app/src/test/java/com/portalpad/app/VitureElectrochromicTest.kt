@@ -916,85 +916,116 @@ class VitureElectrochromicTest {
     }
 
     @Test
-    fun volumeChordDetector_triggersInEitherOrder_ignoresSingleAndRepeats() {
-        val chord = VolumeChordDetector(chordWindowMs = 250L)
+    fun volumeChordDetector_tripleVolumeUpWithin1100ms_triggersOnceAndIgnoresOtherEvents() {
+        val detector = VolumeChordDetector()
+        assertEquals(1100L, VolumeChordDetector.DEFAULT_TRIPLE_TAP_WINDOW_MS)
 
-        // Single volume-up press passes straight through
+        // Single and double Volume Up presses pass through normally
         assertEquals(
             VolumeChordDetector.Result.PASS_THROUGH,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 1000L),
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 1000L),
         )
         assertEquals(
             VolumeChordDetector.Result.PASS_THROUGH,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_UP, 1120L),
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_UP, 1080L),
+        )
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 1400L),
+        )
+        // Held key repeats and Volume Down must never count or trigger
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 1600L, repeatCount = 1),
+        )
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_DOWN, VolumeChordDetector.ACTION_DOWN, 1650L),
         )
 
-        // Up then Down within 250ms triggers once, suppresses repeats and releases
-        assertEquals(
-            VolumeChordDetector.Result.PASS_THROUGH,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 2000L),
-        )
+        // 3rd fresh press at 2100ms (1100ms after 1000ms) triggers once
         assertEquals(
             VolumeChordDetector.Result.TRIGGERED,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_DOWN, VolumeChordDetector.ACTION_DOWN, 2100L),
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 2100L),
         )
-        assertEquals(
-            VolumeChordDetector.Result.CONSUMED,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 2400L, repeatCount = 1),
-        )
-        assertEquals(
-            VolumeChordDetector.Result.CONSUMED,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_DOWN, VolumeChordDetector.ACTION_DOWN, 2450L, repeatCount = 1),
-        )
-        assertEquals(
-            VolumeChordDetector.Result.CONSUMED,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_UP, 2500L),
-        )
-        assertEquals(
-            VolumeChordDetector.Result.CONSUMED,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_DOWN, VolumeChordDetector.ACTION_UP, 2520L),
-        )
-
-        // Down then Up within 250ms also triggers once
+        // Stray 4th press immediately after does NOT re-trigger
         assertEquals(
             VolumeChordDetector.Result.PASS_THROUGH,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_DOWN, VolumeChordDetector.ACTION_DOWN, 3000L),
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 2250L),
         )
+
+        // 3 presses spread outside 1100ms do NOT trigger
+        detector.reset()
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 5000L),
+        )
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 5600L),
+        )
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 6101L),
+        )
+        // A quick 3rd press inside 1100ms of the 5600ms press now triggers cleanly
         assertEquals(
             VolumeChordDetector.Result.TRIGGERED,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 3250L),
-        )
-        chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_DOWN, VolumeChordDetector.ACTION_UP, 3300L)
-        chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_UP, 3310L)
-
-        // Second press outside 250ms window does NOT trigger
-        assertEquals(
-            VolumeChordDetector.Result.PASS_THROUGH,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 4000L),
-        )
-        assertEquals(
-            VolumeChordDetector.Result.PASS_THROUGH,
-            chord.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_DOWN, VolumeChordDetector.ACTION_DOWN, 4300L),
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 6500L),
         )
     }
 
     @Test
     fun wearStatusTracker_onlySchedulesOnZeroToOne_andCancelsOnRemove() {
         val tracker = WearStatusTracker()
+        assertFalse(tracker.isNotWorn)
 
         // Initial unknown -> worn must NOT falsely trigger on connect
         assertEquals(WearStatusTracker.Decision.NONE, tracker.onWearStatus(WearStatusTracker.STATUS_WORN))
+        assertFalse(tracker.isNotWorn)
         // Duplicate worn -> worn ignored
         assertEquals(WearStatusTracker.Decision.NONE, tracker.onWearStatus(WearStatusTracker.STATUS_WORN))
-        // Worn -> not worn cancels any pending settle timer
+        // Worn -> not worn cancels pending timer and suspends gestures
         assertEquals(WearStatusTracker.Decision.CANCEL_PENDING, tracker.onWearStatus(WearStatusTracker.STATUS_NOT_WORN))
+        assertTrue(tracker.isNotWorn)
         // Duplicate not worn ignored
         assertEquals(WearStatusTracker.Decision.NONE, tracker.onWearStatus(WearStatusTracker.STATUS_NOT_WORN))
-        // Not worn -> worn schedules recalibration
+        assertTrue(tracker.isNotWorn)
+        // Not worn -> worn resumes and schedules recalibration
         assertEquals(WearStatusTracker.Decision.SCHEDULE_RECALIBRATE, tracker.onWearStatus(WearStatusTracker.STATUS_WORN))
+        assertFalse(tracker.isNotWorn)
         // Invalid status ignored
         assertEquals(WearStatusTracker.Decision.NONE, tracker.onWearStatus(WearStatusTracker.STATUS_UNKNOWN))
         assertEquals(WearStatusTracker.STATUS_WORN, tracker.currentStatus)
+
+        // Fresh tracker receiving UNKNOWN -> NOT_WORN suspends cleanly
+        val fresh = WearStatusTracker()
+        assertEquals(WearStatusTracker.Decision.CANCEL_PENDING, fresh.onWearStatus(WearStatusTracker.STATUS_NOT_WORN))
+        assertTrue(fresh.isNotWorn)
+    }
+
+    @Test
+    fun onDisabledMidLookUpGlanceWhileCleared_restoresSavedTint() {
+        val detector = LookDownElectrochromicDetector(smoothingAlpha = 1f)
+        val cfg = VitureElectrochromicConfig(
+            autoClearEnabled = true,
+            lookDownAngleDeg = -35f,
+            lookUpRecalibrateEnabled = true,
+        )
+        detector.onPoseSample(0f, 0f, 0.75f, cfg, nowMs = 0L)
+        detector.onPoseSample(-40f, 0f, 0.75f, cfg, nowMs = 100L)
+        assertEquals(LookDownPhase.CLEARED_LOOKING_DOWN, detector.onPoseSample(-40f, 0f, 0.75f, cfg, nowMs = 800L).phase)
+
+        // Enter transient PENDING_LOOK_UP_CALIBRATE over a cleared lens state
+        assertEquals(
+            LookDownPhase.PENDING_LOOK_UP_CALIBRATE,
+            detector.onPoseSample(22f, 0f, 0f, cfg, nowMs = 900L).phase,
+        )
+
+        // Taking glasses off (onDisabled) MUST emit RestoreFilm(0.75f)
+        val suspended = detector.onDisabled()
+        assertEquals(LookDownElectrochromicDetector.Action.RestoreFilm(0.75f), suspended.action)
+        assertEquals(LookDownPhase.IDLE, suspended.phase)
     }
 
     @Test
