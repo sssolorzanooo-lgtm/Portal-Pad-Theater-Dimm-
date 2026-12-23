@@ -2096,6 +2096,15 @@ class PortalPadAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    override fun onKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode != android.view.KeyEvent.KEYCODE_VOLUME_UP) return false
+        val app = runCatching { PortalPadApp.instance }.getOrNull() ?: return false
+        if (!app.appInForeground.value) return false
+        return app.vitureGlasses.handleVolumeKeyEvent(event) {
+            runCatching { app.injector.buzz(longPress = false) }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this

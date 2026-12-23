@@ -973,6 +973,31 @@ class VitureElectrochromicTest {
             VolumeChordDetector.Result.TRIGGERED,
             detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 6500L),
         )
+
+        // Duplicate deliveries of the same physical press (e.g. AccessibilityService + Activity)
+        // must count strictly once and NOT falsely trigger on two physical presses.
+        detector.reset()
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 8000L, downTimeMs = 8000L),
+        )
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 8000L, downTimeMs = 8000L),
+        )
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 8250L, downTimeMs = 8250L),
+        )
+        assertEquals(
+            VolumeChordDetector.Result.PASS_THROUGH,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 8250L, downTimeMs = 8250L),
+        )
+        // Only the 3rd distinct physical press triggers
+        assertEquals(
+            VolumeChordDetector.Result.TRIGGERED,
+            detector.onKeyEvent(VolumeChordDetector.KEYCODE_VOLUME_UP, VolumeChordDetector.ACTION_DOWN, 8500L, downTimeMs = 8500L),
+        )
     }
 
     @Test

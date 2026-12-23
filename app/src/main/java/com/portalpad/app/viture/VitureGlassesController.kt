@@ -592,18 +592,23 @@ class VitureGlassesController(
             return false
         }
         return when (
-            volumeChordDetector.onKeyEvent(
-                keyCode = event.keyCode,
-                action = event.action,
-                eventTimeMs = event.eventTime,
-                repeatCount = event.repeatCount,
-            )
+            synchronized(volumeChordDetector) {
+                volumeChordDetector.onKeyEvent(
+                    keyCode = event.keyCode,
+                    action = event.action,
+                    eventTimeMs = event.eventTime,
+                    repeatCount = event.repeatCount,
+                    downTimeMs = event.downTime,
+                )
+            }
         ) {
             VolumeChordDetector.Result.TRIGGERED -> {
-                recalibrateAndRestoreNormal(reason = "triple volume up")
-                onExternalToast?.invoke("Recalibrated", CALIBRATION_TOAST_MS)
-                onTriggered?.invoke()
-                true
+                val calibrated = recalibrateAndRestoreNormal(reason = "triple volume up")
+                if (calibrated) {
+                    onExternalToast?.invoke("Recalibrated", CALIBRATION_TOAST_MS)
+                    onTriggered?.invoke()
+                }
+                calibrated
             }
             VolumeChordDetector.Result.CONSUMED -> true
             VolumeChordDetector.Result.PASS_THROUGH -> false
@@ -667,6 +672,10 @@ class VitureGlassesController(
         wearRecalibrateJob = null
 
         val currentState = _state.value
+        if (activeDevice == null && !currentState.isConnected && !hasActiveGestureLayout) {
+            Log.d(TAG, "Recalibrate ($reason) skipped — no glasses connected or active layout")
+            return false
+        }
         val supportsFilm = currentState.supportsElectrochromic
         val rawTarget = resolveRecalibrateTargetVoltage()
         val targetVoltage = snapVoltageToHardware(rawTarget, currentState.maxFilmLevel)

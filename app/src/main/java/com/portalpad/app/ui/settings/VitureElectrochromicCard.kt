@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PlayArrow
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,10 +54,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -323,9 +330,14 @@ internal fun VitureElectrochromicCardBody(
     onResetCalibration: () -> Unit,
 ) {
     val cleanCfg = remember(config) { config.sanitized() }
+    var lookDownExpanded by rememberSaveable { mutableStateOf(false) }
+    var lookAwayExpanded by rememberSaveable { mutableStateOf(false) }
+    var recalTriggersExpanded by rememberSaveable { mutableStateOf(false) }
+    var quickLookUpExpanded by rememberSaveable { mutableStateOf(false) }
+    var steadyCenterExpanded by rememberSaveable { mutableStateOf(false) }
 
     Text(
-        text = "Control electrochromic lens tint directly and automatically clear lenses when looking down at your phone. Auto-clear only runs while tint is turned on — pressing the glasses button to disable tint pauses it.",
+        text = "Control electrochromic lens tint directly and automatically clear lenses with head gestures. Auto-clear only runs while tint is turned on — pressing the glasses button to disable tint pauses it.",
         color = PhoneOnSurfaceMuted,
         style = MaterialTheme.typography.bodySmall,
     )
@@ -338,52 +350,6 @@ internal fun VitureElectrochromicCardBody(
         state = state,
         onTintChange = onTintChange,
     )
-
-    // ── Auto-Clear on Look Down toggle ─────────────────────────────────────
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(PhoneSurfaceElevated.copy(alpha = 0.65f))
-            .border(1.dp, PhonePrimaryDim.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-            .clickable { onAutoClearToggle(!cleanCfg.autoClearEnabled) }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .testTag("viture_auto_clear_row"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(
-            imageVector = if (cleanCfg.autoClearEnabled) Icons.Default.RemoveRedEye else Icons.Default.VisibilityOff,
-            contentDescription = null,
-            tint = if (cleanCfg.autoClearEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
-            modifier = Modifier.size(20.dp),
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "Auto-clear on look down",
-                color = PhoneOnSurface,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "Restores your previous tint when you look back up.",
-                color = PhoneOnSurfaceMuted,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        Switch(
-            checked = cleanCfg.autoClearEnabled,
-            onCheckedChange = onAutoClearToggle,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = PhoneOnSurface,
-                checkedTrackColor = PhonePrimary,
-                uncheckedThumbColor = PhoneOnSurfaceMuted,
-                uncheckedTrackColor = PhoneSurfaceVariant,
-            ),
-            modifier = Modifier.testTag("viture_auto_clear_switch"),
-        )
-    }
 
     // ── Paused (glasses button / tint off) notice ──────────────────────────
     if (state.supportsElectrochromic &&
@@ -453,84 +419,128 @@ internal fun VitureElectrochromicCardBody(
         }
     }
 
-    // ── Live Pitch Horizon Gauge ───────────────────────────────────────────
-    ViturePitchHorizonCard(
-        config = cleanCfg,
-        state = state,
-    )
-
-    // ── Look-Down Angle & Dwell Tuning Sliders ─────────────────────────────
+    // ── Look-Down Auto-Clear (Unified Collapsible Card) ────────────────────
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(PhoneSurfaceElevated.copy(alpha = 0.5f))
-            .border(1.dp, PhonePrimaryDim.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .background(PhoneSurfaceElevated.copy(alpha = 0.55f))
+            .border(
+                width = 1.dp,
+                color = if (cleanCfg.autoClearEnabled) PhonePrimary.copy(alpha = 0.55f) else PhonePrimaryDim.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = "Look-Down Angles & Timing",
-            color = PhoneOnSurface,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { lookDownExpanded = !lookDownExpanded }
+                .testTag("viture_auto_clear_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = if (cleanCfg.autoClearEnabled) Icons.Default.RemoveRedEye else Icons.Default.VisibilityOff,
+                contentDescription = null,
+                tint = if (cleanCfg.autoClearEnabled) PhonePrimaryBright else PhoneOnSurfaceDim,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Look-Down Auto-Clear",
+                    color = PhoneOnSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Clears tint when looking down at your phone and restores when you look back up.",
+                    color = PhoneOnSurfaceMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Switch(
+                checked = cleanCfg.autoClearEnabled,
+                onCheckedChange = onAutoClearToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PhoneOnSurface,
+                    checkedTrackColor = PhonePrimary,
+                    uncheckedThumbColor = PhoneOnSurfaceMuted,
+                    uncheckedTrackColor = PhoneSurfaceVariant,
+                ),
+                modifier = Modifier.testTag("viture_auto_clear_switch"),
+            )
+            CollapsibleSectionChevron(
+                expanded = lookDownExpanded,
+                label = "Look-Down settings",
+                testTag = "viture_look_down_expand",
+            )
+        }
 
-        LabeledSettingSlider(
-            label = "Look-down trigger angle",
-            valueLabel = "${cleanCfg.lookDownAngleDeg.roundToInt()}°",
-            value = cleanCfg.lookDownAngleDeg,
-            valueRange = VitureElectrochromicConfig.MIN_LOOK_DOWN_ANGLE_DEG..VitureElectrochromicConfig.MAX_LOOK_DOWN_ANGLE_DEG,
-            onValueChange = onLookDownAngleChange,
-            testTag = "viture_look_down_angle_slider",
-        )
+        AnimatedVisibility(visible = lookDownExpanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ViturePitchHorizonCard(
+                    config = cleanCfg,
+                    state = state,
+                )
 
-        LabeledSettingSlider(
-            label = "Look-up restore angle",
-            valueLabel = "${cleanCfg.lookUpAngleDeg.roundToInt()}°",
-            value = cleanCfg.lookUpAngleDeg,
-            valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_ANGLE_DEG..VitureElectrochromicConfig.MAX_LOOK_UP_ANGLE_DEG,
-            onValueChange = onLookUpAngleChange,
-            testTag = "viture_look_up_angle_slider",
-        )
+                LabeledSettingSlider(
+                    label = "Look-down trigger angle",
+                    valueLabel = "${cleanCfg.lookDownAngleDeg.roundToInt()}°",
+                    value = cleanCfg.lookDownAngleDeg,
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_DOWN_ANGLE_DEG..VitureElectrochromicConfig.MAX_LOOK_DOWN_ANGLE_DEG,
+                    onValueChange = onLookDownAngleChange,
+                    testTag = "viture_look_down_angle_slider",
+                )
 
-        Text(
-            text = "Keeps at least ${VitureElectrochromicConfig.MIN_HYSTERESIS_DEG.roundToInt()}° gap between trigger and restore to prevent lens flicker.",
-            color = PhoneOnSurfaceDim,
-            style = MaterialTheme.typography.bodySmall,
-        )
+                LabeledSettingSlider(
+                    label = "Look-up restore angle",
+                    valueLabel = "${cleanCfg.lookUpAngleDeg.roundToInt()}°",
+                    value = cleanCfg.lookUpAngleDeg,
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_ANGLE_DEG..VitureElectrochromicConfig.MAX_LOOK_UP_ANGLE_DEG,
+                    onValueChange = onLookUpAngleChange,
+                    testTag = "viture_look_up_angle_slider",
+                )
 
-        Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Keeps at least ${VitureElectrochromicConfig.MIN_HYSTERESIS_DEG.roundToInt()}° gap between trigger and restore to prevent lens flicker.",
+                    color = PhoneOnSurfaceDim,
+                    style = MaterialTheme.typography.bodySmall,
+                )
 
-        LabeledSettingSlider(
-            label = "Look-down hold delay",
-            valueLabel = "${cleanCfg.lookDownDwellMs} ms",
-            value = cleanCfg.lookDownDwellMs.toFloat(),
-            valueRange = VitureElectrochromicConfig.MIN_LOOK_DOWN_DWELL_MS.toFloat()..VitureElectrochromicConfig.MAX_LOOK_DOWN_DWELL_MS.toFloat(),
-            onValueChange = { onLookDownDwellChange((it / 50f).roundToInt() * 50) },
-            testTag = "viture_look_down_dwell_slider",
-        )
+                LabeledSettingSlider(
+                    label = "Look-down hold delay",
+                    valueLabel = "${cleanCfg.lookDownDwellMs} ms",
+                    value = cleanCfg.lookDownDwellMs.toFloat(),
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_DOWN_DWELL_MS.toFloat()..VitureElectrochromicConfig.MAX_LOOK_DOWN_DWELL_MS.toFloat(),
+                    onValueChange = { onLookDownDwellChange((it / 50f).roundToInt() * 50) },
+                    testTag = "viture_look_down_dwell_slider",
+                )
 
-        LabeledSettingSlider(
-            label = "Look-up restore delay",
-            valueLabel = "${cleanCfg.lookUpDwellMs} ms",
-            value = cleanCfg.lookUpDwellMs.toFloat(),
-            valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_DWELL_MS.toFloat()..VitureElectrochromicConfig.MAX_LOOK_UP_DWELL_MS.toFloat(),
-            onValueChange = { onLookUpDwellChange((it / 50f).roundToInt() * 50) },
-            testTag = "viture_look_up_dwell_slider",
-        )
+                LabeledSettingSlider(
+                    label = "Look-up restore delay",
+                    valueLabel = "${cleanCfg.lookUpDwellMs} ms",
+                    value = cleanCfg.lookUpDwellMs.toFloat(),
+                    valueRange = VitureElectrochromicConfig.MIN_LOOK_UP_DWELL_MS.toFloat()..VitureElectrochromicConfig.MAX_LOOK_UP_DWELL_MS.toFloat(),
+                    onValueChange = { onLookUpDwellChange((it / 50f).roundToInt() * 50) },
+                    testTag = "viture_look_up_dwell_slider",
+                )
 
-        SideModeDockControlsBlock(
-            title = "Dock screen in Side Mode",
-            subtitle = "Shrinks and parks the screen while looking down, then restores your previous layout and Theater Mode.",
-            enabled = cleanCfg.lookDownSideModeEnabled,
-            corner = cleanCfg.lookDownSideCorner,
-            sizePct = cleanCfg.lookDownSideSizePct,
-            testTagPrefix = "viture_look_down_side_mode",
-            onToggle = onLookDownSideModeToggle,
-            onCornerChange = onLookDownSideCornerChange,
-            onSizeChange = onLookDownSideSizeChange,
-        )
+                SideModeDockControlsBlock(
+                    title = "Dock screen in Side Mode",
+                    subtitle = "Shrinks and parks the screen while looking down, then restores your previous layout and Theater Mode.",
+                    enabled = cleanCfg.lookDownSideModeEnabled,
+                    corner = cleanCfg.lookDownSideCorner,
+                    sizePct = cleanCfg.lookDownSideSizePct,
+                    testTagPrefix = "viture_look_down_side_mode",
+                    onToggle = onLookDownSideModeToggle,
+                    onCornerChange = onLookDownSideCornerChange,
+                    onSizeChange = onLookDownSideSizeChange,
+                )
+            }
+        }
     }
 
     // ── Look-Away (Left / Right Turn) ──────────────────────────────────────
@@ -544,14 +554,14 @@ internal fun VitureElectrochromicCardBody(
                 color = if (cleanCfg.lookAwayEnabled) PhonePrimary.copy(alpha = 0.55f) else PhonePrimaryDim.copy(alpha = 0.35f),
                 shape = RoundedCornerShape(14.dp),
             )
-            .padding(14.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable { onLookAwayToggle(!cleanCfg.lookAwayEnabled) }
+                .clickable { lookAwayExpanded = !lookAwayExpanded }
                 .testTag("viture_look_away_row"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -570,7 +580,7 @@ internal fun VitureElectrochromicCardBody(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Turns tint off when you turn left or right to talk or react to a noise, then restores when looking straight again.",
+                    text = "Turns tint off when you turn left or right, then restores when looking straight again.",
                     color = PhoneOnSurfaceMuted,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -586,9 +596,14 @@ internal fun VitureElectrochromicCardBody(
                 ),
                 modifier = Modifier.testTag("viture_look_away_switch"),
             )
+            CollapsibleSectionChevron(
+                expanded = lookAwayExpanded,
+                label = "Look-Away settings",
+                testTag = "viture_look_away_expand",
+            )
         }
 
-        AnimatedVisibility(visible = cleanCfg.lookAwayEnabled) {
+        AnimatedVisibility(visible = lookAwayExpanded) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 VitureYawHeadingGauge(
                     config = cleanCfg,
@@ -674,22 +689,60 @@ internal fun VitureElectrochromicCardBody(
         onResumeNow = onResumeFromLookUp,
     )
 
-    // ── Recalibration Triggers ─────────────────────────────────────────────
+    // ── Recalibration Triggers (Collapsible Card) ──────────────────────────
+    val activeTriggerCount = listOf(
+        cleanCfg.fourFingerRecalibrateEnabled,
+        cleanCfg.lookUpRecalibrateEnabled,
+        cleanCfg.volumeChordRecalibrateEnabled,
+        cleanCfg.wearAutoRecalibrateEnabled,
+        cleanCfg.steadyAutoCenterEnabled,
+    ).count { it }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(PhoneSurfaceElevated.copy(alpha = 0.55f))
             .border(1.dp, PhonePrimaryDim.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-            .padding(14.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = "Recalibration Triggers",
-            color = PhoneOnSurface,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { recalTriggersExpanded = !recalTriggersExpanded }
+                .testTag("viture_recal_triggers_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = null,
+                tint = if (activeTriggerCount > 0) PhonePrimaryBright else PhoneOnSurfaceDim,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Recalibration Triggers",
+                    color = PhoneOnSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "$activeTriggerCount of 5 active",
+                    color = PhoneOnSurfaceMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            CollapsibleSectionChevron(
+                expanded = recalTriggersExpanded,
+                label = "Recalibration triggers",
+                testTag = "viture_recal_triggers_expand",
+            )
+        }
+
+        AnimatedVisibility(visible = recalTriggersExpanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 
         Row(
             modifier = Modifier
@@ -747,7 +800,7 @@ internal fun VitureElectrochromicCardBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clickable { onLookUpRecalibrateToggle(!cleanCfg.lookUpRecalibrateEnabled) }
+                    .clickable { quickLookUpExpanded = !quickLookUpExpanded }
                     .testTag("viture_look_up_recal_row"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -782,9 +835,14 @@ internal fun VitureElectrochromicCardBody(
                     ),
                     modifier = Modifier.testTag("viture_look_up_recal_switch"),
                 )
+                CollapsibleSectionChevron(
+                    expanded = quickLookUpExpanded,
+                    label = "Quick look-up settings",
+                    testTag = "viture_look_up_recal_expand",
+                )
             }
 
-            AnimatedVisibility(visible = cleanCfg.lookUpRecalibrateEnabled) {
+            AnimatedVisibility(visible = quickLookUpExpanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val lookUpCalPending =
                         state.lookDownPhase == LookDownPhase.PENDING_LOOK_UP_CALIBRATE ||
@@ -999,7 +1057,7 @@ internal fun VitureElectrochromicCardBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clickable { onSteadyAutoCenterToggle(!cleanCfg.steadyAutoCenterEnabled) }
+                    .clickable { steadyCenterExpanded = !steadyCenterExpanded }
                     .testTag("viture_steady_autocenter_row"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1034,9 +1092,14 @@ internal fun VitureElectrochromicCardBody(
                     ),
                     modifier = Modifier.testTag("viture_steady_autocenter_switch"),
                 )
+                CollapsibleSectionChevron(
+                    expanded = steadyCenterExpanded,
+                    label = "Auto-center settings",
+                    testTag = "viture_steady_autocenter_expand",
+                )
             }
 
-            AnimatedVisibility(visible = cleanCfg.steadyAutoCenterEnabled) {
+            AnimatedVisibility(visible = steadyCenterExpanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1099,6 +1162,8 @@ internal fun VitureElectrochromicCardBody(
                         }
                     }
                 }
+            }
+        }
             }
         }
     }
@@ -1181,6 +1246,28 @@ internal fun VitureElectrochromicCardBody(
             }
         }
     }
+}
+
+@Composable
+internal fun CollapsibleSectionChevron(
+    expanded: Boolean,
+    label: String,
+    testTag: String,
+) {
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "chevron_rotation",
+    )
+    Icon(
+        imageVector = Icons.Default.ExpandMore,
+        contentDescription = if (expanded) "Collapse $label" else "Expand $label",
+        tint = PhoneOnSurfaceMuted,
+        modifier = Modifier
+            .size(22.dp)
+            .rotate(rotation)
+            .testTag(testTag),
+    )
 }
 
 @Composable

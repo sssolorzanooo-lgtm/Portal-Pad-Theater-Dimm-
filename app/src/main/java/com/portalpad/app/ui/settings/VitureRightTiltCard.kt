@@ -33,6 +33,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,6 +87,7 @@ internal fun VitureRightTiltSectionBlock(
     onResumeNow: () -> Unit,
 ) {
     val isRightTiltParkedHere = state.parkSource == ParkSource.RIGHT_TILT
+    var rightTiltExpanded by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -98,14 +102,14 @@ internal fun VitureRightTiltSectionBlock(
                 },
                 shape = RoundedCornerShape(14.dp),
             )
-            .padding(14.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable { onToggle(!config.rightTiltToggleEnabled) }
+                .clickable { rightTiltExpanded = !rightTiltExpanded }
                 .testTag("viture_right_tilt_row"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -144,56 +148,62 @@ internal fun VitureRightTiltSectionBlock(
                 ),
                 modifier = Modifier.testTag("viture_right_tilt_switch"),
             )
+            CollapsibleSectionChevron(
+                expanded = rightTiltExpanded,
+                label = "Right-Tilt settings",
+                testTag = "viture_right_tilt_expand",
+            )
         }
 
-        AnimatedVisibility(visible = config.rightTiltToggleEnabled || isRightTiltParkedHere) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (isRightTiltParkedHere) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(PhoneTeal.copy(alpha = 0.14f))
-                            .border(1.dp, PhoneTeal.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .testTag("viture_right_tilt_parked_banner"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(PhoneTeal),
-                        )
-                        Text(
-                            text = "Parked in ${lookUpCornerLabel(config.rightTiltSideCorner)} at ${config.rightTiltSideSizePct}% — tilt right or 4-finger tap to resume.",
-                            color = PhoneTeal,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedButton(
-                            onClick = onResumeNow,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("viture_right_tilt_resume_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Resume now",
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Resume",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
+        if (isRightTiltParkedHere) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(PhoneTeal.copy(alpha = 0.14f))
+                    .border(1.dp, PhoneTeal.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("viture_right_tilt_parked_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(PhoneTeal),
+                )
+                Text(
+                    text = "Parked in ${lookUpCornerLabel(config.rightTiltSideCorner)} at ${config.rightTiltSideSizePct}% — tilt right or 4-finger tap to resume.",
+                    color = PhoneTeal,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = onResumeNow,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("viture_right_tilt_resume_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Resume now",
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Resume",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
+            }
+        }
+
+        AnimatedVisibility(visible = rightTiltExpanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 
                 VitureRollTiltGauge(
                     config = config,

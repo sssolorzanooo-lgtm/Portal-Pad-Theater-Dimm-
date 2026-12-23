@@ -4,10 +4,12 @@ package com.portalpad.app.viture
  * Detects a quick triple press of Volume Up (3 presses within [tripleTapWindowMs]) while PortalPad
  * is open and in view on the phone.
  *
- * Pure Kotlin (no Android framework dependency) so timing and edge cases are directly unit-testable.
- * Key repeats (holding Volume Up to raise volume), Volume Down presses, and key releases always
- * pass straight through. Once the 3rd fresh press arrives inside the window, timestamps clear so
- * a stray 4th tap does not re-trigger.
+ * Pure Kotlin (no Android framework dependency) so timing, deduplication, and edge cases are
+ * directly unit-testable. Deduplicates repeated deliveries of the same physical key press (for
+ * example when both AccessibilityService.onKeyEvent and Activity.dispatchKeyEvent fire for one
+ * click). Key repeats (holding Volume Up to raise volume), Volume Down presses, and key releases
+ * always pass straight through. Once the 3rd fresh press arrives inside the window, timestamps
+ * clear so a stray 4th tap does not re-trigger.
  */
 class VolumeChordDetector(
     private val tripleTapWindowMs: Long = DEFAULT_TRIPLE_TAP_WINDOW_MS,
@@ -22,9 +24,13 @@ class VolumeChordDetector(
     }
 
     private val upPressTimestampsMs = ArrayDeque<Long>()
+    private var lastAcceptedDownTimeMs: Long = -1L
+    private var lastAcceptedEventTimeMs: Long = -1L
 
     fun reset() {
         upPressTimestampsMs.clear()
+        lastAcceptedDownTimeMs = -1L
+        lastAcceptedEventTimeMs = -1L
     }
 
     fun onKeyEvent(
@@ -32,10 +38,18 @@ class VolumeChordDetector(
         action: Int,
         eventTimeMs: Long,
         repeatCount: Int = 0,
+        downTimeMs: Long = eventTimeMs,
     ): Result {
         if (keyCode != KEYCODE_VOLUME_UP || action != ACTION_DOWN || repeatCount > 0) {
             return Result.PASS_THROUGH
         }
+
+        // Ignore duplicate deliveries of the exact same physical Volume Up press.
+        if (downTimeMs == lastAcceptedDownTimeMs && eventTimeMs == lastAcceptedEventTimeMs) {
+            return Result.PASS_THROUGH
+        }
+        lastAcceptedDownTimeMs = downTimeMs
+        lastAcceptedEventTimeMs = eventTimeMs
 
         // Guard against non-monotonic timestamps from synthetic or resumed streams.
         val last = upPressTimestampsMs.lastOrNull()
