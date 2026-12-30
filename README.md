@@ -1,7 +1,6 @@
 Portal Pad Ultra (Theater) 
 
-<p align="center">
-  <img src="docs/images/portal-pad-theater-dimm-banner.png" alt="Portal Pad Theater Dimm" width="100%">
+<img width="2048" height="768" alt="38e314d1f1ac9673caf7dc6fa4ebf94f80cec1499a94513e59cf574bfd1b05be" src="https://github.com/user-attachments/assets/16589f30-6bbd-42f4-9c68-2fcc357204b0" />
   
 </p><h3 align="center">A Media-First External Display & AR Theater Experience</h3><p align="center">
   Transform your Android phone into a powerful media remote and theater control center for AR glasses, external displays, TVs, and projectors.
