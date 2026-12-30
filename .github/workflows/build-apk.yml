@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -22,6 +22,8 @@ jobs:
       # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          token: ${{ github.token }}
 
       # 2. Set up Java 21
       - name: Set up JDK 21
@@ -110,14 +112,47 @@ jobs:
           elif [ -f app/debug.keystore.base64 ]; then
             tr -d '[:space:]' < app/debug.keystore.base64 | base64 -d > debug.keystore
             echo "Loaded signing key from app/debug.keystore.base64."
+          elif [ -f ci-debug.keystore.base64 ]; then
+            tr -d '[:space:]' < ci-debug.keystore.base64 | base64 -d > debug.keystore
+            echo "Loaded persistent signing key from ci-debug.keystore.base64."
           elif [ -f debug.keystore ]; then
             echo "Using existing debug.keystore at repo root."
           elif [ -f app/debug.keystore ]; then
             cp app/debug.keystore debug.keystore
             echo "Using existing app/debug.keystore."
           else
-            echo "::error::No persistent signing key found. Upload/commit debug.keystore.base64 to the repo root of https://github.com/${UPDATE_REPO} (or save its contents as the DEBUG_KEYSTORE_BASE64 repository secret). No password secret is needed because it uses Android's standard 'android' debug password."
-            exit 1
+            if [ "${GITHUB_REF_TYPE:-branch}" != "branch" ]; then
+              echo "::error::No persistent signing key found and ref '${GITHUB_REF_NAME:-unknown}' is not a branch. Run this workflow on a branch (such as main) once so it can save ci-debug.keystore.base64."
+              exit 1
+            fi
+
+            echo "No existing signing key found; generating a persistent debug keystore and saving it to ci-debug.keystore.base64..."
+            keytool -genkeypair \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+
+            base64 -w 0 debug.keystore > ci-debug.keystore.base64
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f ci-debug.keystore.base64
+            git commit -m "Add persistent CI debug signing key [skip ci]"
+
+            if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "Initial push failed; rebasing onto origin/${GITHUB_REF_NAME} and retrying..."
+              if ! (git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}"); then
+                echo "::error::Generated ci-debug.keystore.base64 but failed to push it to '${GITHUB_REF_NAME}'. Check GitHub Settings -> Actions -> General -> Workflow permissions and enable 'Read and write permissions', then re-run."
+                exit 1
+              fi
+            fi
+
+            echo "::notice::Saved persistent signing key to ci-debug.keystore.base64. All future builds will reuse this key; uninstall any prior AI Studio build once before installing."
           fi
 
           KS_SHA256="$(keytool -list -v \
