@@ -37,7 +37,7 @@ android {
       ?.takeIf { updateRepoPattern.matches(it) }
       ?: providers.environmentVariable("GITHUB_REPOSITORY").orNull?.trim()
         ?.takeIf { updateRepoPattern.matches(it) }
-      ?: "Smart-Home-User/PortalPad"
+      ?: "sssolorzanooo-lgtm/Portal-Pad-Theater-Dimm-"
     buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     vectorDrawables { useSupportLibrary = true }
 
