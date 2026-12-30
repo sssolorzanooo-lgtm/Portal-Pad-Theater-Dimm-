@@ -1,6 +1,7 @@
 PortalPad Ultra Theater
 
-![Uploading 38e314d1f1ac9673caf7dc6fa4ebf94f80cec1499a94513e59cf574bfd1b05be.png…]()
+<img width="2048" height="768" alt="38e314d1f1ac9673caf7dc6fa4ebf94f80cec1499a94513e59cf574bfd1b05be" src="https://github.com/user-attachments/assets/5c779fdb-c988-47f2-bb5c-28d8950631c5" />
+
 
 </p><h3 align="center">A Media-First External Display & AR Theater Experience</h3><p align="center">
   Transform your Android phone into a powerful media remote and theater control center for AR glasses, external displays, TVs, and projectors.
