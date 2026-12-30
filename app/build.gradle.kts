@@ -29,8 +29,9 @@ android {
     applicationId = "com.aistudio.portalpad.dsllxu"
     minSdk = 30
     targetSdk = 36
-    versionCode = 160
-    versionName = "1.6-beta"
+    val buildNumber = providers.gradleProperty("buildNumber").orNull?.trim()?.toIntOrNull()
+    versionCode = if (buildNumber != null) 160 + buildNumber else 160
+    versionName = if (buildNumber != null) "1.6.${buildNumber}-beta" else "1.6-beta"
     buildConfigField("long", "BUILD_TIME_MS", "${System.currentTimeMillis()}L")
     val updateRepoPattern = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
     val updateRepo = providers.gradleProperty("updateRepo").orNull?.trim()

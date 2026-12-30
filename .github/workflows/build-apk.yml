@@ -180,6 +180,7 @@ jobs:
         run: |
           gradle :app:assembleDebug \
             -PupdateRepo="${UPDATE_REPO}" \
+            -PbuildNumber=${{ github.run_number }} \
             --no-daemon \
             --console=plain \
             --stacktrace
@@ -206,7 +207,38 @@ jobs:
           fi
           echo "Verified $APK_PATH matches persistent keystore SHA-256 ($APK_SHA256)"
 
-      # 11. Upload APK
+      # 11. Publish GitHub Release on main
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="v1.6.${RUN_NUMBER}"
+          ASSET="PortalPad-1.6.${RUN_NUMBER}.apk"
+          APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::No debug APK found in app/build/outputs/apk/debug/"
+            exit 1
+          fi
+
+          cp "$APK_PATH" "$ASSET"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; updating $ASSET..."
+            gh release upload "$TAG" "$ASSET" --clobber
+          else
+            echo "Creating release $TAG with $ASSET..."
+            gh release create "$TAG" "$ASSET" \
+              --target "$TARGET_SHA" \
+              --title "$TAG" \
+              --latest \
+              --generate-notes
+          fi
+
+      # 12. Upload APK
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
