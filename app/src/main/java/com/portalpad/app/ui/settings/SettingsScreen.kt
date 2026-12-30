@@ -1743,7 +1743,7 @@ private fun ResourcesPage() {
                 com.portalpad.app.ui.common.OpenInRow(
                     destinations = listOf(
                         com.portalpad.app.ui.common.gitHubDest {
-                            openUrl(ctx, "https://github.com/Smart-Home-User/PortalPad")
+                            openUrl(ctx, com.portalpad.app.service.UpdateChecker.REPO_URL)
                         },
                     ),
                 )

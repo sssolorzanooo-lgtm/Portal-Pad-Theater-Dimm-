@@ -32,6 +32,13 @@ android {
     versionCode = 160
     versionName = "1.6-beta"
     buildConfigField("long", "BUILD_TIME_MS", "${System.currentTimeMillis()}L")
+    val updateRepoPattern = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    val updateRepo = providers.gradleProperty("updateRepo").orNull?.trim()
+      ?.takeIf { updateRepoPattern.matches(it) }
+      ?: providers.environmentVariable("GITHUB_REPOSITORY").orNull?.trim()
+        ?.takeIf { updateRepoPattern.matches(it) }
+      ?: "Smart-Home-User/PortalPad"
+    buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     vectorDrawables { useSupportLibrary = true }
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

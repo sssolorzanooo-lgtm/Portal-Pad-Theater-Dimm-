@@ -948,7 +948,7 @@ private fun UpdateScreen(onBack: () -> Unit) {
             else -> ""
         }
         Text(
-            footerLead + "github.com/Smart-Home-User/PortalPad",
+            footerLead + "github.com/${UpdateChecker.REPO}",
             color = PhoneOnSurfaceDim,
             fontSize = 10.sp,
             textAlign = TextAlign.Center,

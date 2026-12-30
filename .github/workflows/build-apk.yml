@@ -87,45 +87,75 @@ jobs:
           fi
           df -h
 
-      # 6. Set up Gradle
+      # 7. Set up Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      # 7. Prepare signing key and environment
+      # 8. Prepare persistent signing key and environment
       - name: Prepare build environment
         run: |
-          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          set -euo pipefail
+          if [ ! -f debug.keystore.base64 ]; then
+            echo "::error::debug.keystore.base64 is missing. Commit it to the repository so every build uses the same signing key."
+            exit 1
           fi
 
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair \
-              -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+
+          KS_SHA256="$(keytool -list -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' \
+            | head -n1)"
+
+          if [ -z "$KS_SHA256" ]; then
+            echo "::error::Failed to load androiddebugkey from debug.keystore with standard password 'android'."
+            exit 1
           fi
+
+          NORMALIZED_SHA256="$(echo "$KS_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          echo "Loaded persistent signing key (alias: androiddebugkey, SHA-256: $KS_SHA256)"
+          echo "KEYSTORE_SHA256=$NORMALIZED_SHA256" >> "$GITHUB_ENV"
 
           if [ -f .env.example ] && [ ! -f .env ]; then
             cp .env.example .env
           fi
 
-      # 8. Build APK
+      # 9. Build APK (routed to the current GitHub repository for update checks)
       - name: Build PortalPad Ultra Debug APK
         run: |
           gradle :app:assembleDebug \
+            -PupdateRepo="${GITHUB_REPOSITORY}" \
             --no-daemon \
             --console=plain \
             --stacktrace
 
-      # 9. Upload APK
+      # 10. Verify APK is signed with the persistent keystore
+      - name: Verify APK signature
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$SDK_ROOT/build-tools/36.0.0/apksigner"
+          APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::No debug APK found in app/build/outputs/apk/debug/"
+            exit 1
+          fi
+
+          VERIFY_OUT="$("$APKSIGNER" verify --print-certs "$APK_PATH")"
+          echo "$VERIFY_OUT"
+          APK_SHA256="$(echo "$VERIFY_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+
+          if [ -z "$APK_SHA256" ] || [ "$APK_SHA256" != "$KEYSTORE_SHA256" ]; then
+            echo "::error::APK signature mismatch! Expected $KEYSTORE_SHA256, got ${APK_SHA256:-none}."
+            exit 1
+          fi
+          echo "Verified $APK_PATH matches persistent keystore SHA-256 ($APK_SHA256)"
+
+      # 11. Upload APK
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:

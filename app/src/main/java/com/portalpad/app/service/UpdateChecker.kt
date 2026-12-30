@@ -40,7 +40,7 @@ import org.json.JSONObject
 object UpdateChecker {
 
     private const val TAG = "UpdateChecker"
-    private const val REPO = "Smart-Home-User/PortalPad"
+    const val REPO = BuildConfig.UPDATE_REPO
     const val REPO_URL = "https://github.com/$REPO"
     private const val API_RELEASES = "https://api.github.com/repos/$REPO/releases?per_page=100"
     private const val API_REPO = "https://api.github.com/repos/$REPO"
@@ -50,6 +50,7 @@ object UpdateChecker {
     private const val KEY_LAST_AUTO_MS = "last_auto_check_ms"
     private const val KEY_CACHED_RELEASES = "cached_releases_json"
     private const val KEY_CACHED_REPO = "cached_repo_json"
+    private const val KEY_CACHED_REPO_NAME = "cached_repo_name"
     private const val KEY_CACHED_AT_MS = "cached_at_ms"
     private const val KEY_SKIPPED_TAG = "skipped_tag"
     private const val KEY_APK_HASH = "installed_apk_sha256"
@@ -229,6 +230,7 @@ object UpdateChecker {
         prefs(ctx).edit()
             .putString(KEY_CACHED_RELEASES, releasesRaw)
             .putString(KEY_CACHED_REPO, repoRaw)
+            .putString(KEY_CACHED_REPO_NAME, REPO)
             .putLong(KEY_CACHED_AT_MS, now)
             .apply()
         val result = buildResult(releasesRaw, repoRaw, fromCache = false, checkedAtMs = now)
@@ -241,6 +243,7 @@ object UpdateChecker {
     /** Last successful check parsed from cache, or null if never checked. */
     fun loadCached(ctx: Context): CheckResult? {
         val p = prefs(ctx)
+        if (p.getString(KEY_CACHED_REPO_NAME, null) != REPO) return null
         val releasesRaw = p.getString(KEY_CACHED_RELEASES, null) ?: return null
         val repoRaw = p.getString(KEY_CACHED_REPO, null) ?: return null
         return try {
