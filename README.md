@@ -75,7 +75,7 @@ These options are particularly useful when using AR glasses and wanting to minim
 
 🕶️ 4. Automatic Head-Tracking Electrochromic Dimming
 
-One of the standout enhancements is automatic electrochromic dimming for compatible VITURE devices.
+One of the standout enhancements is automatic electrochromic dimming for compatible devices.
 
 Instead of requiring users to manually adjust their glasses' electrochromic lenses, the application uses head-movement tracking to automatically control lens dimming.
 
@@ -85,13 +85,13 @@ Features include:
 
 - Head-movement tracking for automatic dimming.
 - Automatic electrochromic lens adjustments.
-- Integrated VITURE electrochromic configuration.
+- Integrated electrochromic configuration.
 - Reduced need for manual lens-tint adjustments.
 - Improved viewing comfort and immersion.
 
 This feature helps create a more natural personal theater experience by making electrochromic adjustments part of the viewing experience.
 
-Automatic head-tracking electrochromic dimming requires compatible VITURE hardware and appropriate device support.
+Automatic head-tracking electrochromic dimming requires compatible hardware and appropriate device support.
 
 🎨 5. GPU Color Processing
 
