@@ -177,7 +177,7 @@ The original external-display foundation is retained and expanded with additiona
 - Independent display preferences.
 - Custom wallpapers.
 - External display color customization.
-- VITURE electrochromic configuration.
+- Electrochromic configuration.
 
 🔧 11. Original PortalPad Functionality
 
@@ -225,7 +225,7 @@ Compatible Display Categories
 - External TVs and projectors.
 - Other compatible USB-C external displays.
 
-Electrochromic dimming and automatic head-tracking functionality are limited to compatible VITURE hardware and device support.
+Electrochromic dimming and automatic head-tracking functionality are limited to compatible hardware and device support.
 
 Compatibility and performance depend on the Android device, manufacturer software, display hardware, and available system permissions.
 
